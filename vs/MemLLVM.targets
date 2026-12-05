@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MemLLVM.targets - Post-toolchain MSBuild rules for MemLLVM flat binaries.
+  Import this AFTER Microsoft.Cpp.targets. Configures freestanding /MT flags,
+  MemLLVM pass plugin, lld-link flat link options, F5 loader debugging, and
+  automatic .bin extraction via Tools\memllvm_pack.exe.
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <MemLLVMPluginPath Condition="'$(MemLLVMPluginPath)'=='' and Exists('$(MemLLVMDir)bin\MemLLVM.dll')">$(MemLLVMDir)bin\MemLLVM.dll</MemLLVMPluginPath>
+    <MemLLVMPluginPath Condition="'$(MemLLVMPluginPath)'=='' and Exists('$(MemLLVMDir)release_artifacts\MemLLVM.dll')">$(MemLLVMDir)release_artifacts\MemLLVM.dll</MemLLVMPluginPath>
+
+    <MemLLVMLtlLib Condition="'$(MemLLVMLtlLib)'=='' and Exists('$(MemLLVMDir)lib\ltl.lib')">$(MemLLVMDir)lib\ltl.lib</MemLLVMLtlLib>
+    <MemLLVMLtlLib Condition="'$(MemLLVMLtlLib)'=='' and Exists('$(MemLLVMDir)ltl\ltl.lib')">$(MemLLVMDir)ltl\ltl.lib</MemLLVMLtlLib>
+
+    <MemLLVMIncludeDir Condition="'$(MemLLVMIncludeDir)'=='' and Exists('$(MemLLVMDir)include\ltl_config.h')">$(MemLLVMDir)include</MemLLVMIncludeDir>
+    <MemLLVMIncludeDir Condition="'$(MemLLVMIncludeDir)'==''">$(MemLLVMDir)include;$(MemLLVMDir)ltl\include</MemLLVMIncludeDir>
+
+    <MemLLVMLibDir Condition="'$(MemLLVMLibDir)'=='' and Exists('$(MemLLVMDir)lib\ltl.lib')">$(MemLLVMDir)lib</MemLLVMLibDir>
+    <MemLLVMLibDir Condition="'$(MemLLVMLibDir)'==''">$(MemLLVMDir)ltl</MemLLVMLibDir>
+
+    <MemLLVMPackExe Condition="'$(MemLLVMPackExe)'==''">$(MemLLVMDir)Tools\memllvm_pack.exe</MemLLVMPackExe>
+    <MemLLVMFlatBinPath Condition="'$(MemLLVMFlatBinPath)'==''">$(TargetDir)$(TargetName).bin</MemLLVMFlatBinPath>
+
+    <!-- F5 / Ctrl+F5 debugging launches the generated .bin inside the bundled loader -->
+    <LocalDebuggerCommand Condition="'$(LocalDebuggerCommand)'=='' and '$(MemLLVMLoaderMode)'=='gui'">$(MemLLVMDir)Tools\SCLoader.exe</LocalDebuggerCommand>
+    <LocalDebuggerCommand Condition="'$(LocalDebuggerCommand)'==''">$(MemLLVMDir)Tools\scloader_cli.exe</LocalDebuggerCommand>
+    <LocalDebuggerCommandArguments Condition="'$(LocalDebuggerCommandArguments)'=='' and '$(MemLLVMLoaderMode)'=='gui'">"$(MemLLVMFlatBinPath)"</LocalDebuggerCommandArguments>
+    <LocalDebuggerCommandArguments Condition="'$(LocalDebuggerCommandArguments)'==''">"$(MemLLVMFlatBinPath)" --keep-stdhandles</LocalDebuggerCommandArguments>
+    <LocalDebuggerWorkingDirectory Condition="'$(LocalDebuggerWorkingDirectory)'==''">$(TargetDir)</LocalDebuggerWorkingDirectory>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(MemLLVMIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <BufferSecurityCheck>false</BufferSecurityCheck>
+      <RuntimeTypeInfo>false</RuntimeTypeInfo>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <LanguageStandard Condition="'%(ClCompile.LanguageStandard)'==''">stdcpp20</LanguageStandard>
+      <AdditionalOptions>/clang:-fpass-plugin="$(MemLLVMPluginPath)" /clang:-fno-jump-tables /clang:-fno-builtin %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <IgnoreAllDefaultLibraries>true</IgnoreAllDefaultLibraries>
+      <AdditionalLibraryDirectories>$(MemLLVMLibDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>$(MemLLVMLtlLib);kernel32.lib;user32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <EntryPointSymbol Condition="'%(Link.EntryPointSymbol)'==''">main</EntryPointSymbol>
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <AdditionalOptions>/ALIGN:512 /MERGE:.rdata=.text /SAFESEH:NO %(AdditionalOptions)</AdditionalOptions>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <Target Name="MemLLVMPackFlatBin" AfterTargets="Link" Condition="'$(MemLLVMNoPack)'!='true' and '$(ConfigurationType)'=='Application'">
+    <Message Importance="High" Text="[MemLLVM] Packing position-independent flat binary -> $(MemLLVMFlatBinPath)" />
+    <Exec Condition="Exists('$(MemLLVMPackExe)')"
+          Command="&quot;$(MemLLVMPackExe)&quot; &quot;$(TargetPath)&quot; &quot;$(MemLLVMFlatBinPath)&quot;" />
+    <Exec Condition="!Exists('$(MemLLVMPackExe)')"
+          Command="python &quot;$(MemLLVMDir)Tools\extract_flat_bin.py&quot; &quot;$(TargetPath)&quot; &quot;$(MemLLVMFlatBinPath)&quot;" />
+  </Target>
+</Project>

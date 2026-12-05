@@ -142,6 +142,9 @@ int main(int argc, char **argv)
     int keep_stdhandles = 0;
     int restore_early = 0;
     int close_write_early = 0;
+    int direct_mode = 0;
+    int has_expected_rc = 0;
+    int expected_rc = 0;
     int i;
     unsigned char *img;
     DWORD size = 0;
@@ -157,22 +160,36 @@ int main(int argc, char **argv)
             restore_early = 1;
         else if (lstrcmpA(argv[i], "--close-write-early") == 0)
             close_write_early = 1;
+        else if (lstrcmpA(argv[i], "--direct") == 0)
+            direct_mode = 1;
+        else if (lstrcmpA(argv[i], "--expect") == 0 && i + 1 < argc) {
+            expected_rc = atoi(argv[++i]);
+            has_expected_rc = 1;
+        }
         else if (lstrcmpA(argv[i], "--timeout") == 0 && i + 1 < argc)
             timeout_ms = (DWORD)atoi(argv[++i]);
         else if (lstrcmpA(argv[i], "--stdin-file") == 0 && i + 1 < argc)
             stdin_file = argv[++i];
-        else if (argv[i][0] != '-')
-            payload_path = argv[i];
+        else if (argv[i][0] != '-') {
+            if (!payload_path) {
+                payload_path = argv[i];
+            } else if (direct_mode && !has_expected_rc) {
+                expected_rc = atoi(argv[i]);
+                has_expected_rc = 1;
+            }
+        }
         else {
             OutFmt("unknown option: %s\r\n", argv[i]);
             return 2;
         }
     }
     if (!payload_path) {
-        Out("usage: scloader_cli <payload.bin> [--timeout ms] [--stdin-file path]\r\n"
-            "                    [--keep-stdhandles] [--restore-early]\r\n"
-            "                    [--close-write-early]\r\n"
+        Out("usage: scloader_cli <payload.bin> [--direct [expected_rc]] [--timeout ms]\r\n"
+            "                    [--stdin-file path] [--keep-stdhandles]\r\n"
+            "                    [--restore-early] [--close-write-early]\r\n"
             "\r\n"
+            "  --direct             call payload directly in-process (like flat_run) and\r\n"
+            "                       verify optional expected integer return code\r\n"
             "  --keep-stdhandles    leave the console handles in place instead of\r\n"
             "                       clearing them (a GUI host starts with none)\r\n"
             "  --restore-early      put the standard handles back right after\r\n"
@@ -180,6 +197,23 @@ int main(int argc, char **argv)
             "  --close-write-early  close the pipe write end right after\r\n"
             "                       CreateThread, leaving the payload a dead handle\r\n");
         return 2;
+    }
+
+    if (direct_mode) {
+        typedef int (*direct_entry_t)(void);
+        int rc;
+        img = LoadPayload(payload_path, &size);
+        if (!img) {
+            fprintf(stderr, "[-] cannot read payload: %s\n", payload_path);
+            return 1;
+        }
+        printf("[*] image %lu bytes mapped at 0x%p\n", size, (void *)img);
+        rc = ((direct_entry_t)(void *)img)();
+        printf("[*] returned %d\n", rc);
+        if (has_expected_rc) {
+            return (rc == expected_rc) ? 0 : 1;
+        }
+        return 0;
     }
 
     /* Keep private handles for reporting before anything is redirected. */

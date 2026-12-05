@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MemLLVM.props - Pre-toolchain MSBuild properties for MemLLVM ClangCL projects.
+  Import this BEFORE Microsoft.Cpp.props so ClangCL binds to the SDK's
+  ABI-aligned LLVM toolchain (22.1.8) instead of Visual Studio's host Clang.
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <MemLLVMDir Condition="'$(MemLLVMDir)'=='' and '$(MEMLLVM_DIR)'!=''">$(MEMLLVM_DIR)</MemLLVMDir>
+    <MemLLVMDir Condition="'$(MemLLVMDir)'==''">$(MSBuildThisFileDirectory)..\</MemLLVMDir>
+    <MemLLVMDir Condition="'$(MemLLVMDir)'!='' and !HasTrailingSlash('$(MemLLVMDir)')">$(MemLLVMDir)\</MemLLVMDir>
+
+    <!-- Bind ClangCL to the bundled ABI-aligned toolchain when present -->
+    <LLVMInstallDir Condition="'$(LLVMInstallDir)'=='' and Exists('$(MemLLVMDir)toolchain\bin\clang-cl.exe')">$(MemLLVMDir)toolchain</LLVMInstallDir>
+    <LLVMInstallDir Condition="'$(LLVMInstallDir)'=='' and Exists('$(MemLLVMDir)bin\clang-cl.exe')">$(MemLLVMDir)</LLVMInstallDir>
+    <LLVMInstallDir Condition="'$(LLVMInstallDir)'=='' and Exists('C:\LLVM-22-plugin\bin\clang-cl.exe')">C:\LLVM-22-plugin</LLVMInstallDir>
+    <LLVMInstallDir Condition="'$(LLVMInstallDir)'=='' and Exists('C:\LLVM-22-dev\bin\clang-cl.exe')">C:\LLVM-22-dev</LLVMInstallDir>
+    <LLVMToolsVersion Condition="'$(LLVMToolsVersion)'==''">22</LLVMToolsVersion>
+
+    <GenerateManifest>false</GenerateManifest>
+    <LinkIncremental>false</LinkIncremental>
+  </PropertyGroup>
+</Project>

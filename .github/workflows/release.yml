@@ -160,16 +160,11 @@ jobs:
           Copy-Item "release_artifacts/MemLLVM.dll" "bin/MemLLVM.dll" -Force
           Write-Host "[+] Staged bin/MemLLVM.dll ($((Get-Item 'bin/MemLLVM.dll').Length) bytes)"
 
-      - name: Install Python Build Dependencies
+      - name: Build All Flat Binary Examples (Zero-Python PowerShell Suite)
         shell: pwsh
         run: |
-          pip install --upgrade pefile
-
-      - name: Build All Flat Binary Examples (Batch Suite)
-        shell: pwsh
-        run: |
-          python examples/build_all.py
-          if ($LASTEXITCODE -ne 0) { throw "build_all.py failed with $LASTEXITCODE" }
+          & examples/build_all.ps1
+          if ($LASTEXITCODE -ne 0) { throw "build_all.ps1 failed with $LASTEXITCODE" }
 
       - name: Verify Generated Flat Binaries
         shell: pwsh
@@ -268,7 +263,8 @@ jobs:
             "release_artifacts/doom1.wad",
             "release_artifacts/imgui_demo.bin",
             "Tools/SCLoader.exe",
-            "Tools/scloader_cli.exe"
+            "Tools/scloader_cli.exe",
+            "Tools/memllvm_pack.exe"
           )
           Write-Host "=========================================================="
           Write-Host "       MemLLVM Release Artifacts Verification Matrix       "
@@ -302,6 +298,7 @@ jobs:
           New-Item -ItemType Directory -Path "$sdk/Tools" -Force
           New-Item -ItemType Directory -Path "$sdk/src" -Force
           New-Item -ItemType Directory -Path "$sdk/toolchain" -Force
+          New-Item -ItemType Directory -Path "$sdk/vs" -Force
 
           # 0. Embed hermetic plugin-compatible toolchain directly into SDK
           Expand-Archive -Path "release_artifacts/clang-plugin-toolchain.zip" -DestinationPath "$sdk/toolchain" -Force
@@ -328,13 +325,21 @@ jobs:
           # 3. LTL runtime
           Copy-Item -Recurse "ltl/*" "$sdk/ltl/" -Force
 
-          # 4. Tools (SCLoader GUI runner, CLI runner, and flat binary extractor)
+          # 4. Tools (SCLoader GUI runner, CLI runner, native packer, and legacy extractor)
           Copy-Item "Tools/SCLoader.exe" "$sdk/Tools/" -Force
           if (Test-Path "Tools/scloader_cli.exe") {
             Copy-Item "Tools/scloader_cli.exe" "$sdk/Tools/" -Force
           }
+          if (Test-Path "Tools/memllvm_pack.exe") {
+            Copy-Item "Tools/memllvm_pack.exe" "$sdk/Tools/" -Force
+          }
           if (Test-Path "Tools/extract_flat_bin.py") {
             Copy-Item "Tools/extract_flat_bin.py" "$sdk/Tools/" -Force
+          }
+
+          # 4b. Visual Studio MSBuild props/targets & Project Templates
+          if (Test-Path "vs") {
+            Copy-Item -Recurse "vs/*" "$sdk/vs/" -Force
           }
 
           # 5. Full Source Code & Setup Scripts
@@ -426,7 +431,8 @@ jobs:
               - `lib/`: `MemLLVM.lib` import library, `ltl.lib` freestanding runtime, and `ltl_format.lib`
               - `include/`: Pass headers & API definitions
               - `ltl/`: Freestanding C/C++ runtime headers and runtime libraries
-              - `Tools/`: `SCLoader.exe` interactive GUI payload runner, `scloader_cli.exe` command-line payload runner, and `extract_flat_bin.py` flat binary extractor
+              - `Tools/`: `SCLoader.exe` interactive GUI payload runner, `scloader_cli.exe` command-line payload runner, and `memllvm_pack.exe` zero-dependency native flat binary packer
+              - `vs/`: `MemLLVM.props`, `MemLLVM.targets`, and ready-to-use Visual Studio Project Templates (Console C++20 & Win32 GUI)
               - `src/`: Complete C++ source code of LLVM passes
             - **`clang-plugin-toolchain.zip`**: Standalone download of the hermetic Clang compiler toolchain
             - **`MemLLVM-Tests.zip`**: Representative modern C and C++ test suite containing source `.cpp` files, compiled `.bin` flat binaries, batch verification scripts, and test assets
@@ -450,6 +456,7 @@ jobs:
             CSLoader-source.zip
             Tools/SCLoader.exe
             Tools/scloader_cli.exe
+            Tools/memllvm_pack.exe
             release_artifacts/box2d.bin
             release_artifacts/chip8.bin
             release_artifacts/doom.bin

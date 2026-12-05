@@ -46,6 +46,10 @@ if ($isUninstall) {
     [Environment]::SetEnvironmentVariable('PATH', $newPathStr, 'User')
 
     Write-Host "[+] Successfully removed MEMLLVM_DIR, LLVMInstallDir, and PATH entries from User Environment!" -ForegroundColor Green
+    $vsInstaller = Join-Path $currentDir 'vs\install_vs_templates.ps1'
+    if (Test-Path $vsInstaller) {
+        & $vsInstaller -Uninstall
+    }
     Write-Host "=======================================================================" -ForegroundColor Cyan
     Write-Host ""
     if ([Environment]::UserInteractive) {
@@ -141,6 +145,12 @@ if ($hasBundledToolchain -and (Test-Path $toolchainBin)) {
     Write-Host ("[OK] PATH entry     -> " + $toolchainBin) -ForegroundColor Green
 }
 if (Test-Path $newTools) { Write-Host ("[OK] PATH entry     -> " + $newTools) -ForegroundColor Green }
+
+$vsInstaller = Join-Path $currentDir 'vs\install_vs_templates.ps1'
+if (Test-Path $vsInstaller) {
+    Write-Host "[*] Installing Visual Studio project templates..." -ForegroundColor Cyan
+    & $vsInstaller
+}
 Write-Host "=======================================================================" -ForegroundColor Cyan
 Write-Host "[SUCCESS] Environment variables configured successfully!" -ForegroundColor Cyan
 Write-Host "          1. Native Visual Studio (.vcxproj) projects can directly use `$(MEMLLVM_DIR)." -ForegroundColor White

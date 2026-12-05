@@ -62,7 +62,10 @@
           AfterTargets="Build"
           Condition="'$(MSBuildProjectName)'=='mimikatz' and '$(Configuration)|$(Platform)'=='Release|x64' and '$(EnableMemLLVM)'=='true' and '$(DesignTimeBuild)'!='true'">
     <Message Importance="high" Text="[MemLLVM] packing flat image from $(OutDir)mimikatz.exe" />
-    <Exec Command="&quot;$(MemLLVMPython)&quot; &quot;$(SolutionDir)build\extract_flat_bin.py&quot; &quot;$(OutDir)mimikatz.exe&quot; &quot;$(OutDir)mimikatz_mllvm.bin&quot;" />
+    <Exec Condition="Exists('$(MEMLLVM_DIR)Tools\memllvm_pack.exe')"
+          Command="&quot;$(MEMLLVM_DIR)Tools\memllvm_pack.exe&quot; &quot;$(OutDir)mimikatz.exe&quot; &quot;$(OutDir)mimikatz_mllvm.bin&quot;" />
+    <Exec Condition="!Exists('$(MEMLLVM_DIR)Tools\memllvm_pack.exe')"
+          Command="&quot;$(MemLLVMPython)&quot; &quot;$(SolutionDir)build\extract_flat_bin.py&quot; &quot;$(OutDir)mimikatz.exe&quot; &quot;$(OutDir)mimikatz_mllvm.bin&quot;" />
   </Target>
 
 </Project>

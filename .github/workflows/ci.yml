@@ -36,16 +36,11 @@ jobs:
           Copy-Item "release_artifacts/MemLLVM.dll" "bin/MemLLVM.dll" -Force
           Write-Host "[+] Staged bin/MemLLVM.dll ($((Get-Item 'bin/MemLLVM.dll').Length) bytes)"
 
-      - name: Install Python Build Dependencies
+      - name: Build All Flat Binary Examples (Zero-Python PowerShell Suite)
         shell: pwsh
         run: |
-          pip install --upgrade pefile
-
-      - name: Build All Flat Binary Examples (Batch Suite)
-        shell: pwsh
-        run: |
-          python examples/build_all.py
-          if ($LASTEXITCODE -ne 0) { throw "build_all.py failed with exit code $LASTEXITCODE" }
+          & examples/build_all.ps1
+          if ($LASTEXITCODE -ne 0) { throw "build_all.ps1 failed with exit code $LASTEXITCODE" }
 
       - name: Verify All Example Flat Binaries
         shell: pwsh

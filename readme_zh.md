@@ -49,7 +49,7 @@ flowchart TD
     end
 
     Passes --> Link["COFF 目标文件 + LTL 独立运行时 (ltl.lib / /MT)"]
-    Link --> Pack["扁平提取器 (extract_flat_bin.py) + 自重定位引导桩 + .rsrc 叶子加密"]
+    Link --> Pack["原生扁平打包器 (memllvm_pack.exe) + 自重定位引导桩 + .rsrc 叶子加密"]
     Pack --> Out(["纯内存自重定位扁平二进制镜像 (.bin)"])
 ```
 
@@ -72,8 +72,8 @@ lld-link /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF /ALIGN:512 /MERGE:.rdata=.t
   /LIBPATH:"%MEMLLVM_DIR%\lib" /LIBPATH:"%MEMLLVM_DIR%\ltl" ^
   main.obj ltl.lib kernel32.lib user32.lib /OUT:main.exe
 
-:: 3. 提取自重定位纯内存扁平二进制镜像 (.bin)
-python "%MEMLLVM_DIR%\Tools\extract_flat_bin.py" main.exe main.bin
+:: 3. 提取自重定位纯内存扁平二进制镜像 (.bin) —— 原生工具，无需 Python
+"%MEMLLVM_DIR%\Tools\memllvm_pack.exe" main.exe main.bin
 
 :: 4. 使用自带加载器运行验证
 "%MEMLLVM_DIR%\Tools\scloader_cli.exe" main.bin
@@ -82,20 +82,29 @@ python "%MEMLLVM_DIR%\Tools\extract_flat_bin.py" main.exe main.bin
 </details>
 
 <details>
-<summary><b>路线 B：Visual Studio 工程（.vcxproj）配置与一键环境脚本</b></summary>
+<summary><b>路线 B：Visual Studio 一键项目模板与环境配置（推荐 IDE 方式）</b></summary>
 
 1. 从 [GitHub Releases](https://github.com/Laster-dev/MemLLVM/releases) 下载并解压 `MemLLVM-SDK-windows-x64.zip`（如 `C:\MemLLVM`）。
-2. 双击运行 `setup_env.bat`：自动配置 `MEMLLVM_DIR`、将 `LLVMInstallDir` 绑定至内置对齐的 `toolchain/`，并挂载 `PATH`（后续升级可直接运行 `update.bat` 校验更新）。
-3. 在 Visual Studio Installer 中勾选 **适用于 Windows 的 C++ Clang 编译器** 与 **LLVM 工具集 MSBuild 支持**。
-4. 在项目属性中配置：
-   * **常规 -> 平台工具集**：`LLVM (clang-cl)`
-   * **C/C++ -> 附加包含目录**：`$(MEMLLVM_DIR)\include;$(MEMLLVM_DIR)\ltl\include;%(AdditionalIncludeDirectories)`
-   * **C/C++ -> 代码生成**：运行库 **多线程 (`/MT`)**，C++ 异常 `是 (/EHsc)`（极限体积可选否），安全检查 `禁用 (/GS-)`
-   * **C/C++ -> 命令行 -> 其他选项**：`/clang:-fpass-plugin="$(MEMLLVM_DIR)\bin\MemLLVM.dll" /clang:-fno-jump-tables /clang:-fno-builtin`
-   * **链接器 -> 附加库目录**：`$(MEMLLVM_DIR)\lib;$(MEMLLVM_DIR)\ltl;%(AdditionalLibraryDirectories)`
-   * **链接器 -> 输入**：忽略所有默认库 `是 (/NODEFAULTLIB)`，附加依赖项 `ltl.lib;kernel32.lib;user32.lib;`
-   * **链接器 -> 高级 -> 入口点**：`main`
-   * **生成后事件**：`python "$(MEMLLVM_DIR)\Tools\extract_flat_bin.py" "$(TargetPath)" "$(TargetDir)$(TargetName).bin"`
+2. 在 Visual Studio Installer 中勾选 **适用于 Windows 的 C++ Clang 编译器** 与 **LLVM 工具集 MSBuild 支持**。
+3. 双击运行 `setup_env.bat`：自动配置 `MEMLLVM_DIR`、将 `LLVMInstallDir` 绑定至内置对齐的 `toolchain/`、挂载 `PATH`，并**自动安装 Visual Studio 项目模板**（也可单独运行 `vs\install_vs_templates.bat`）。
+4. 打开 Visual Studio -> **创建新项目** -> 搜索 **MemLLVM**，即可直接创建：
+   * **MemLLVM Flat Binary (Console C++20)**（控制台模板）
+   * **MemLLVM Flat Binary (Win32 GUI)**（桌面窗口模板）
+5. 新建后直接编译或按 **F5 / Ctrl+F5** 即可生成并运行 `.bin`！模板已通过 [`vs/MemLLVM.props`](vs/MemLLVM.props) 与 [`vs/MemLLVM.targets`](vs/MemLLVM.targets) 自动托管对齐工具链、`/MT`、`ltl.lib`、`MemLLVM.dll` 插件、`memllvm_pack.exe` 打包与调试启动器。
+
+<details>
+<summary>手动配置现有 `.vcxproj` 属性清单（备选）</summary>
+
+* **常规 -> 平台工具集**：`LLVM (clang-cl)`
+* **C/C++ -> 附加包含目录**：`$(MEMLLVM_DIR)\include;$(MEMLLVM_DIR)\ltl\include;%(AdditionalIncludeDirectories)`
+* **C/C++ -> 代码生成**：运行库 **多线程 (`/MT`)**，C++ 异常 `是 (/EHsc)`，安全检查 `禁用 (/GS-)`
+* **C/C++ -> 命令行 -> 其他选项**：`/clang:-fpass-plugin="$(MEMLLVM_DIR)\bin\MemLLVM.dll" /clang:-fno-jump-tables /clang:-fno-builtin`
+* **链接器 -> 附加库目录**：`$(MEMLLVM_DIR)\lib;$(MEMLLVM_DIR)\ltl;%(AdditionalLibraryDirectories)`
+* **链接器 -> 输入**：忽略所有默认库 `是 (/NODEFAULTLIB)`，附加依赖项 `ltl.lib;kernel32.lib;user32.lib;`
+* **链接器 -> 高级 -> 入口点**：`main`
+* **生成后事件**：`"$(MEMLLVM_DIR)\Tools\memllvm_pack.exe" "$(TargetPath)" "$(TargetDir)$(TargetName).bin"`
+
+</details>
 
 </details>
 
@@ -162,7 +171,7 @@ python "%MEMLLVM_DIR%\Tools\extract_flat_bin.py" main.exe main.bin
 <details>
 <summary><b>旗舰实战样例（examples/ — 8 个真实工程）</b></summary>
 
-在根目录运行 `python examples/build_all.py` 可在约 15 秒内构建以下 7 个核心样例（`mimikatz` 通过 MSBuild 构建）：
+在根目录运行 `examples\build_all.bat`（或 `powershell -File examples\build_all.ps1`）可在约 14 秒内零 Python 构建以下 7 个核心样例（`mimikatz` 通过 MSBuild 构建）：
 
 | 样例工程 | 规模与语言 | 扁平镜像体积 | 验证重点 |
 | :--- | :--- | :---: | :--- |

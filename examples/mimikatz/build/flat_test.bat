@@ -29,5 +29,9 @@ lld-link /nologo /nodefaultlib /errorlimit:0 ^
 if errorlevel 1 exit /b 1
 
 echo [PACK] flat_test.bin
-python "%REPO%\tools\memllvm_pack.py" "flat_test.exe" "flat_test.bin"
+if exist "%REPO%\..\..\Tools\memllvm_pack.exe" (
+    "%REPO%\..\..\Tools\memllvm_pack.exe" "flat_test.exe" "flat_test.bin"
+) else (
+    python "%REPO%\tools\memllvm_pack.py" "flat_test.exe" "flat_test.bin"
+)
 endlocal

@@ -49,7 +49,7 @@ flowchart TD
     end
 
     Passes --> Link["COFF Objects + Freestanding Runtime (ltl.lib / /MT)"]
-    Link --> Pack["Flat Binary Extractor (extract_flat_bin.py) + Self-Rebase Stub + .rsrc Leaf Encryption"]
+    Link --> Pack["Native Flat Packer (memllvm_pack.exe) + Self-Rebase Stub + .rsrc Leaf Encryption"]
     Pack --> Out(["Standalone Self-Relocating Flat Binary (.bin)"])
 ```
 
@@ -72,8 +72,8 @@ lld-link /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF /ALIGN:512 /MERGE:.rdata=.t
   /LIBPATH:"%MEMLLVM_DIR%\lib" /LIBPATH:"%MEMLLVM_DIR%\ltl" ^
   main.obj ltl.lib kernel32.lib user32.lib /OUT:main.exe
 
-:: 3. Extract self-relocating flat binary (.bin)
-python "%MEMLLVM_DIR%\Tools\extract_flat_bin.py" main.exe main.bin
+:: 3. Extract self-relocating flat binary (.bin) — zero Python required
+"%MEMLLVM_DIR%\Tools\memllvm_pack.exe" main.exe main.bin
 
 :: 4. Execute with bundled loader
 "%MEMLLVM_DIR%\Tools\scloader_cli.exe" main.bin
@@ -82,20 +82,29 @@ python "%MEMLLVM_DIR%\Tools\extract_flat_bin.py" main.exe main.bin
 </details>
 
 <details>
-<summary><b>Path B: Visual Studio (.vcxproj) & One-Click SDK Setup</b></summary>
+<summary><b>Path B: Visual Studio Project Templates & One-Click Setup (Recommended IDE Flow)</b></summary>
 
 1. Download `MemLLVM-SDK-windows-x64.zip` from [GitHub Releases](https://github.com/Laster-dev/MemLLVM/releases) and extract it (e.g. `C:\MemLLVM`).
-2. Run `setup_env.bat` — configures `MEMLLVM_DIR`, binds `LLVMInstallDir` to the bundled ABI-aligned `toolchain/`, and updates `PATH` (`update.bat` performs verified in-place updates).
-3. In Visual Studio Installer, enable **C++ Clang Compiler for Windows** and **MSBuild support for LLVM toolset**.
-4. Configure `.vcxproj` properties:
-   * **General -> Platform Toolset**: `LLVM (clang-cl)`
-   * **C/C++ -> Additional Include Directories**: `$(MEMLLVM_DIR)\include;$(MEMLLVM_DIR)\ltl\include;%(AdditionalIncludeDirectories)`
-   * **C/C++ -> Code Generation**: Runtime Library `Multi-threaded (/MT)`, Exceptions `Yes (/EHsc)` (or `No` for smallest size), Security Check `Disable (/GS-)`
-   * **C/C++ -> Command Line -> Additional Options**: `/clang:-fpass-plugin="$(MEMLLVM_DIR)\bin\MemLLVM.dll" /clang:-fno-jump-tables /clang:-fno-builtin`
-   * **Linker -> Additional Library Directories**: `$(MEMLLVM_DIR)\lib;$(MEMLLVM_DIR)\ltl;%(AdditionalLibraryDirectories)`
-   * **Linker -> Input**: Ignore All Default Libraries `Yes (/NODEFAULTLIB)`, Additional Dependencies `ltl.lib;kernel32.lib;user32.lib;`
-   * **Linker -> Advanced -> Entry Point**: `main`
-   * **Post-Build Event**: `python "$(MEMLLVM_DIR)\Tools\extract_flat_bin.py" "$(TargetPath)" "$(TargetDir)$(TargetName).bin"`
+2. In Visual Studio Installer, ensure **C++ Clang Compiler for Windows** and **MSBuild support for LLVM toolset** are installed.
+3. Run `setup_env.bat` — configures `MEMLLVM_DIR`, binds `LLVMInstallDir` to the bundled ABI-aligned `toolchain/`, updates `PATH`, and **automatically installs the Visual Studio Project Templates** (or run `vs\install_vs_templates.bat` standalone).
+4. Open Visual Studio -> **Create a new project** -> search **MemLLVM**:
+   * **MemLLVM Flat Binary (Console C++20)**
+   * **MemLLVM Flat Binary (Win32 GUI)**
+5. Build or press **F5 / Ctrl+F5** directly! The template imports [`vs/MemLLVM.props`](vs/MemLLVM.props) and [`vs/MemLLVM.targets`](vs/MemLLVM.targets), automatically binding the pinned toolchain, `/MT` + `ltl.lib`, `MemLLVM.dll` pass plugin, `memllvm_pack.exe` `.bin` generation, and F5 loader execution.
+
+<details>
+<summary>Manual `.vcxproj` property checklist (if migrating an existing project)</summary>
+
+* **General -> Platform Toolset**: `LLVM (clang-cl)`
+* **C/C++ -> Additional Include Directories**: `$(MEMLLVM_DIR)\include;$(MEMLLVM_DIR)\ltl\include;%(AdditionalIncludeDirectories)`
+* **C/C++ -> Code Generation**: Runtime Library `Multi-threaded (/MT)`, Exceptions `Yes (/EHsc)`, Security Check `Disable (/GS-)`
+* **C/C++ -> Command Line -> Additional Options**: `/clang:-fpass-plugin="$(MEMLLVM_DIR)\bin\MemLLVM.dll" /clang:-fno-jump-tables /clang:-fno-builtin`
+* **Linker -> Additional Library Directories**: `$(MEMLLVM_DIR)\lib;$(MEMLLVM_DIR)\ltl;%(AdditionalLibraryDirectories)`
+* **Linker -> Input**: Ignore All Default Libraries `Yes (/NODEFAULTLIB)`, Additional Dependencies `ltl.lib;kernel32.lib;user32.lib;`
+* **Linker -> Advanced -> Entry Point**: `main`
+* **Post-Build Event**: `"$(MEMLLVM_DIR)\Tools\memllvm_pack.exe" "$(TargetPath)" "$(TargetDir)$(TargetName).bin"`
+
+</details>
 
 </details>
 
@@ -162,7 +171,7 @@ python "%MEMLLVM_DIR%\Tools\extract_flat_bin.py" main.exe main.bin
 <details>
 <summary><b>Showcase Projects (examples/ — 8 Real-World Targets)</b></summary>
 
-Run `python examples/build_all.py` to build 7 core targets in ~15 seconds (`mimikatz` builds via MSBuild):
+Run `examples\build_all.bat` (or `powershell -File examples\build_all.ps1`) to build 7 core targets in ~14 seconds (`mimikatz` builds via MSBuild):
 
 | Project | Scale / Language | Flat Binary Size | Highlights |
 | :--- | :--- | :---: | :--- |

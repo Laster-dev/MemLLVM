@@ -18,4 +18,9 @@ echo [*] Building scloader_cli.exe with %CC%...
 "%CC%" /nologo /W3 /O2 /MT scloader_cli.c /Fe:scloader_cli.exe /link /SUBSYSTEM:CONSOLE kernel32.lib user32.lib advapi32.lib
 if errorlevel 1 ( echo [-] BUILD_FAIL & exit /b 1 )
 echo [+] BUILD_OK: %~dp0scloader_cli.exe
+
+echo [*] Building memllvm_pack.exe with %CC%...
+"%CC%" /nologo /W3 /O2 /MT -D_CRT_SECURE_NO_WARNINGS memllvm_pack.c /Fe:memllvm_pack.exe /link /SUBSYSTEM:CONSOLE kernel32.lib bcrypt.lib
+if errorlevel 1 ( echo [-] BUILD_FAIL memllvm_pack & exit /b 1 )
+echo [+] BUILD_OK: %~dp0memllvm_pack.exe
 endlocal

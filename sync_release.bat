@@ -32,11 +32,11 @@ call ltl\build_ltl.bat
 if %ERRORLEVEL% neq 0 ( echo [-] Failed to build LTL! & exit /b 1 )
 
 echo [*] Step 2: Compiling all examples...
-python examples\build_all.py
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File examples\build_all.ps1
 if %ERRORLEVEL% neq 0 ( echo [-] Failed to compile examples! & exit /b 1 )
 
 echo [*] Step 3: Syncing to release_artifacts/...
-python -c "import os, shutil; dist=r'release_artifacts'; os.makedirs(dist, exist_ok=True); files=[(r'build\MemLLVM\Release\MemLLVM.dll', 'MemLLVM.dll'), (r'examples\box2d\box2d.bin', 'box2d.bin'), (r'examples\chip8\chip8.bin', 'chip8.bin'), (r'examples\doom\doom.bin', 'doom.bin'), (r'examples\doom\doom1.wad', 'doom1.wad'), (r'examples\imgui\imgui_demo.bin', 'imgui_demo.bin')]; [shutil.copy2(s, os.path.join(dist, n)) for s, n in files]; print('\n'.join([f'  [+] Synced {n} ({os.path.getsize(os.path.join(dist, n))/1024:.2f} KB)' for _, n in files]))"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$dist='release_artifacts'; New-Item -ItemType Directory -Path $dist -Force | Out-Null; @('build\MemLLVM\Release\MemLLVM.dll','examples\box2d\box2d.bin','examples\chip8\chip8.bin','examples\doom\doom.bin','examples\doom\doom1.wad','examples\imgui\imgui_demo.bin') | ForEach-Object { Copy-Item $_ $dist -Force; $n=Split-Path $_ -Leaf; Write-Host ('  [+] Synced {0} ({1:F2} KB)' -f $n, ((Get-Item (Join-Path $dist $n)).Length / 1KB)) }"
 
 echo =======================================================================
 echo [+] All release artifacts successfully built and synchronized!

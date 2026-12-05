@@ -129,7 +129,7 @@
       <!-- 每次 Release|x64 构建后都产出一份扁平镜像 x64\mimikatz.bin。
            用 tools\memllvm_pack.py（正确实现：base_rva 取最低节 VA + DIR64 重定位 + 自重定位 stub），
            不要用 SDK 里 examples\imgui\extract_flat_bin.py 的旧版（base_rva 取入口点、且不做重定位）。 -->
-      <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">python "$(SolutionDir)tools\memllvm_pack.py" "$(TargetPath)" "$(TargetDir)$(TargetName).bin"</Command>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">if exist "$(MEMLLVM_DIR)Tools\memllvm_pack.exe" ("$(MEMLLVM_DIR)Tools\memllvm_pack.exe" "$(TargetPath)" "$(TargetDir)$(TargetName).bin") else (python "$(SolutionDir)tools\memllvm_pack.py" "$(TargetPath)" "$(TargetDir)$(TargetName).bin")</Command>
       <Message>Packing flat binary image...</Message>
     </PostBuildEvent>
   </ItemDefinitionGroup>
