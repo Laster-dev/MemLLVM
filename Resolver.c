@@ -54,13 +54,10 @@ static uint32_t memllvm_hash_wide_lower(const uint16_t *ws, uint32_t len) {
  *   edx = API name hash
  *   r8d = dynamic hash of "LoadLibraryA"
  */
-extern void *MemLLVM_FindHashAsm(uint8_t *base, uint32_t hash, uint32_t loadlib_hash);
-
-__asm__(
-    ".section .text$MemLLVM_FindHashAsm,\"xr\",one_only,MemLLVM_FindHashAsm\n"
+__attribute__((naked, noinline))
+void *MemLLVM_FindHashAsm(uint8_t *base, uint32_t hash, uint32_t loadlib_hash) {
+  __asm__ volatile(
     ".intel_syntax noprefix\n"
-    ".globl MemLLVM_FindHashAsm\n"
-    "MemLLVM_FindHashAsm:\n"
     "    push rbx\n"
     "    push rbp\n"
     "    push rsi\n"
@@ -170,8 +167,9 @@ __asm__(
     "    pop rbp\n"
     "    pop rbx\n"
     "    ret\n"
-    ".text\n"
-);
+    ".att_syntax prefix\n"
+  );
+}
 
 __attribute__((noinline, minsize))
 static void *memllvm_find_ordinal(uint8_t *base, uint32_t ordinal) {
