@@ -353,6 +353,9 @@ jobs:
           # 6. Compress minimal usable SDK into zip package (no heavy examples)
           Compress-Archive -Path "$sdk/*" -DestinationPath "MemLLVM-SDK-windows-x64.zip" -Force
           Write-Host "[+] Created minimal MemLLVM-SDK-windows-x64.zip ($([math]::Round((Get-Item 'MemLLVM-SDK-windows-x64.zip').Length / 1MB, 2)) MB)"
+          $sdkSha256 = (Get-FileHash -Path "MemLLVM-SDK-windows-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sdkSha256 *MemLLVM-SDK-windows-x64.zip" | Set-Content -Path "MemLLVM-SDK-windows-x64.zip.sha256" -Encoding ASCII
+          Write-Host "[+] Created MemLLVM-SDK-windows-x64.zip.sha256 ($sdkSha256)"
 
       - name: Package Tests Distribution Archive
         shell: pwsh
@@ -442,6 +445,7 @@ jobs:
           files: |
             release_artifacts/clang-plugin-toolchain.zip
             MemLLVM-SDK-windows-x64.zip
+            MemLLVM-SDK-windows-x64.zip.sha256
             MemLLVM-Tests.zip
             CSLoader-source.zip
             Tools/SCLoader.exe

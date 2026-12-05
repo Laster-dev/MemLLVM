@@ -230,8 +230,9 @@ static bool LaunchUnelevatedViaToken(const wchar_t* exePath, const wchar_t* para
             HANDLE hShellToken = nullptr;
             if (OpenProcessToken(hShellProc, TOKEN_DUPLICATE, &hShellToken)) {
                 HANDLE hNewToken = nullptr;
-                if (DuplicateTokenEx(hShellToken, TOKEN_ALL_ACCESS, nullptr,
-                                     SecurityImpersonation, TokenPrimary, &hNewToken)) {
+                if (DuplicateTokenEx(hShellToken,
+                                     TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY,
+                                     nullptr, SecurityImpersonation, TokenPrimary, &hNewToken)) {
                     STARTUPINFOW si = { sizeof(si) };
                     PROCESS_INFORMATION pi = {};
                     std::wstring cmd = L"\"" + std::wstring(exePath) + L"\"";
@@ -271,10 +272,22 @@ static bool LaunchUnelevated(const wchar_t* exePath, const wchar_t* params) {
 }
 
 static void LogTrace(const std::string& msg) {
+    const char* traceEnv = getenv("SCLOADER_TRACE_LOG");
+    if (!traceEnv || !traceEnv[0] || strcmp(traceEnv, "0") == 0) {
+        return;
+    }
     static std::mutex s_logMutex;
     std::lock_guard<std::mutex> lock(s_logMutex);
+    char pathBuf[MAX_PATH] = {};
+    if (strcmp(traceEnv, "1") == 0) {
+        DWORD n = GetTempPathA(MAX_PATH - 32, pathBuf);
+        if (n == 0 || n >= MAX_PATH - 32) return;
+        strcat_s(pathBuf, "scloader_trace.log");
+    } else {
+        strncpy_s(pathBuf, traceEnv, _TRUNCATE);
+    }
     FILE* fp = nullptr;
-    fopen_s(&fp, "E:\\C++project\\CUI\\scloader_trace.log", "a");
+    fopen_s(&fp, pathBuf, "a");
     if (fp) {
         fprintf(fp, "[%llu] %s\n", (unsigned long long)GetTickCount64(), msg.c_str());
         fclose(fp);

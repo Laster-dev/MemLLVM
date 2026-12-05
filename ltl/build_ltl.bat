@@ -53,8 +53,8 @@ if "%PLUGIN_DLL%"=="" (
 echo [*] Compiling MemLLVM-LTL components...
 set MEMLLVM_BUILDING_LTL=1
 
-set COMP_FLAGS=/c /O1 /clang:-Oz /Gy /clang:-ffunction-sections /clang:-fdata-sections /GS- /GR- /clang:-fno-jump-tables /clang:-fno-unwind-tables /clang:-fno-asynchronous-unwind-tables /clang:-fno-exceptions /D_HAS_EXCEPTIONS=0 -I"%LTL_ROOT%\include" "/clang:-fpass-plugin=%PLUGIN_DLL%"
-set EH_COMP_FLAGS=/c /O1 /clang:-Oz /Gy /clang:-ffunction-sections /clang:-fdata-sections /GS- /GR- /clang:-fno-jump-tables /EHsc -I"%LTL_ROOT%\include" "/clang:-fpass-plugin=%PLUGIN_DLL%"
+set COMP_FLAGS=/c /MT /O1 /clang:-Oz /Gy /clang:-ffunction-sections /clang:-fdata-sections /GS- /GR- /clang:-fno-jump-tables /clang:-fno-unwind-tables /clang:-fno-asynchronous-unwind-tables /clang:-fno-exceptions /D_HAS_EXCEPTIONS=0 -I"%LTL_ROOT%\include" "/clang:-fpass-plugin=%PLUGIN_DLL%"
+set EH_COMP_FLAGS=/c /MT /O1 /clang:-Oz /Gy /clang:-ffunction-sections /clang:-fdata-sections /GS- /GR- /clang:-fno-jump-tables /EHsc -I"%LTL_ROOT%\include" "/clang:-fpass-plugin=%PLUGIN_DLL%"
 
 "%CLANG_BIN%" %COMP_FLAGS% "%LTL_ROOT%\src\concurrency.cpp" /Fo"%LTL_ROOT%\src\concurrency.obj"
 if %ERRORLEVEL% neq 0 exit /b 1
@@ -66,6 +66,9 @@ if %ERRORLEVEL% neq 0 exit /b 1
 if %ERRORLEVEL% neq 0 exit /b 1
 
 "%CLANG_BIN%" %COMP_FLAGS% "%LTL_ROOT%\src\crt_mem.cpp" /Fo"%LTL_ROOT%\src\crt_mem.obj"
+if %ERRORLEVEL% neq 0 exit /b 1
+
+"%CLANG_BIN%" %COMP_FLAGS% "%LTL_ROOT%\src\crt_typeinfo.cpp" /Fo"%LTL_ROOT%\src\crt_typeinfo.obj"
 if %ERRORLEVEL% neq 0 exit /b 1
 
 "%CLANG_BIN%" %EH_COMP_FLAGS% "%LTL_ROOT%\src\crt_exceptions.cpp" /Fo"%LTL_ROOT%\src\crt_exceptions.obj"
@@ -104,7 +107,7 @@ if %ERRORLEVEL% neq 0 exit /b 1
 "%CLANG_BIN%" %COMP_FLAGS% "%LTL_ROOT%\src\execution.cpp" /Fo"%LTL_ROOT%\src\execution.obj"
 if %ERRORLEVEL% neq 0 exit /b 1
 
-set CXX20_FLAGS=/c /std:c++20 /O1 /clang:-Oz /Gy /clang:-ffunction-sections /clang:-fdata-sections /GS- /GR- /clang:-fno-jump-tables /clang:-fno-unwind-tables /clang:-fno-asynchronous-unwind-tables /clang:-fno-exceptions /D_HAS_EXCEPTIONS=0 -I"%LTL_ROOT%\include" "/clang:-fpass-plugin=%PLUGIN_DLL%"
+set CXX20_FLAGS=/c /MT /std:c++20 /O1 /clang:-Oz /Gy /clang:-ffunction-sections /clang:-fdata-sections /GS- /GR- /clang:-fno-jump-tables /clang:-fno-unwind-tables /clang:-fno-asynchronous-unwind-tables /clang:-fno-exceptions /D_HAS_EXCEPTIONS=0 -I"%LTL_ROOT%\include" "/clang:-fpass-plugin=%PLUGIN_DLL%"
 
 "%CLANG_BIN%" %CXX20_FLAGS% "%LTL_ROOT%\src\atomic_wait.cpp" /Fo"%LTL_ROOT%\src\atomic_wait.obj"
 if %ERRORLEVEL% neq 0 exit /b 1
@@ -112,7 +115,7 @@ if %ERRORLEVEL% neq 0 exit /b 1
 "%CLANG_BIN%" %CXX20_FLAGS% "%LTL_ROOT%\src\stacktrace.cpp" /Fo"%LTL_ROOT%\src\stacktrace.obj"
 if %ERRORLEVEL% neq 0 exit /b 1
 
-set TABLE_FLAGS=/c /std:c++20 /O2 /Gy /clang:-ffunction-sections /clang:-fdata-sections /GS- /GR- /clang:-fno-jump-tables /clang:-fno-unwind-tables /clang:-fno-asynchronous-unwind-tables /clang:-fno-exceptions /D_HAS_EXCEPTIONS=0 -I"%LTL_ROOT%\include"
+set TABLE_FLAGS=/c /MT /std:c++20 /O2 /Gy /clang:-ffunction-sections /clang:-fdata-sections /GS- /GR- /clang:-fno-jump-tables /clang:-fno-unwind-tables /clang:-fno-asynchronous-unwind-tables /clang:-fno-exceptions /D_HAS_EXCEPTIONS=0 -I"%LTL_ROOT%\include"
 "%CLANG_BIN%" %TABLE_FLAGS% "%LTL_ROOT%\src\format_tables.cpp" /Fo"%LTL_ROOT%\src\format_tables.obj"
 if %ERRORLEVEL% neq 0 exit /b 1
 
@@ -121,7 +124,7 @@ echo [*] Archiving into ltl_format.lib (standalone modular ryu lookup tables)...
 if %ERRORLEVEL% neq 0 exit /b 1
 
 echo [*] Archiving into ltl.lib...
-"%LIB_BIN%" /out:"%LTL_ROOT%\ltl.lib" "%LTL_ROOT%\src\concurrency.obj" "%LTL_ROOT%\src\emutls.obj" "%LTL_ROOT%\src\filesystem.obj" "%LTL_ROOT%\src\crt_mem.obj" "%LTL_ROOT%\src\crt_exceptions.obj" "%LTL_ROOT%\src\crt_atexit.obj" "%LTL_ROOT%\src\stdio_printf.obj" "%LTL_ROOT%\src\stdio_puts.obj" "%LTL_ROOT%\src\iostream.obj" "%LTL_ROOT%\src\locale.obj" "%LTL_ROOT%\src\regex.obj" "%LTL_ROOT%\src\async.obj" "%LTL_ROOT%\src\crt_resources.obj" "%LTL_ROOT%\src\random.obj" "%LTL_ROOT%\src\chrono_tz.obj" "%LTL_ROOT%\src\execution.obj" "%LTL_ROOT%\src\atomic_wait.obj" "%LTL_ROOT%\src\stacktrace.obj" "%LTL_ROOT%\src\format_tables.obj"
+"%LIB_BIN%" /out:"%LTL_ROOT%\ltl.lib" "%LTL_ROOT%\src\concurrency.obj" "%LTL_ROOT%\src\emutls.obj" "%LTL_ROOT%\src\filesystem.obj" "%LTL_ROOT%\src\crt_mem.obj" "%LTL_ROOT%\src\crt_typeinfo.obj" "%LTL_ROOT%\src\crt_exceptions.obj" "%LTL_ROOT%\src\crt_atexit.obj" "%LTL_ROOT%\src\stdio_printf.obj" "%LTL_ROOT%\src\stdio_puts.obj" "%LTL_ROOT%\src\iostream.obj" "%LTL_ROOT%\src\locale.obj" "%LTL_ROOT%\src\regex.obj" "%LTL_ROOT%\src\async.obj" "%LTL_ROOT%\src\crt_resources.obj" "%LTL_ROOT%\src\random.obj" "%LTL_ROOT%\src\chrono_tz.obj" "%LTL_ROOT%\src\execution.obj" "%LTL_ROOT%\src\atomic_wait.obj" "%LTL_ROOT%\src\stacktrace.obj" "%LTL_ROOT%\src\format_tables.obj"
 if %ERRORLEVEL% neq 0 exit /b 1
 
 if exist "%LTL_ROOT%\..\..\MemLLVM-SDK-windows-x64\lib" (

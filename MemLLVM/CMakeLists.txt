@@ -30,6 +30,10 @@ if (COMMAND llvm_map_components_to_libnames)
   target_link_libraries(MemLLVM PRIVATE ${MEM_LLVM_LIBS})
 endif()
 
+if (WIN32)
+  target_link_libraries(MemLLVM PRIVATE bcrypt)
+endif()
+
 if (MSVC)
   # /utf-8: read sources as UTF-8 and set the execution charset to UTF-8.
   #

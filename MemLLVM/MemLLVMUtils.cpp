@@ -16,6 +16,19 @@
 #include <random>
 #include <string>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#include <sddl.h>
+#pragma comment(lib, "bcrypt.lib")
+#endif
+
 using namespace llvm;
 
 namespace memllvm {
@@ -80,23 +93,53 @@ const HashConfig &getGlobalHashConfig() {
       CwdHash = (CwdHash ^ (unsigned char)lower_c) * 0x01000193;
     }
 
-    std::filesystem::path TempDir = std::filesystem::temp_directory_path(EC);
-    if (EC) {
-      TempDir = "C:\\Windows\\Temp";
+    std::filesystem::path SeedDir;
+#ifdef _WIN32
+    if (const char *LocalAppData = getenv("LOCALAPPDATA"); LocalAppData && LocalAppData[0]) {
+      SeedDir = std::filesystem::path(LocalAppData) / "MemLLVM";
+    } else {
+      SeedDir = std::filesystem::temp_directory_path(EC);
+      if (EC) SeedDir = "C:\\Windows\\Temp";
+      SeedDir /= "MemLLVM";
     }
+    {
+      SECURITY_ATTRIBUTES SA{};
+      SA.nLength = sizeof(SA);
+      PSECURITY_DESCRIPTOR pSD = nullptr;
+      if (ConvertStringSecurityDescriptorToSecurityDescriptorA(
+              "D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)",
+              SDDL_REVISION_1, &pSD, nullptr)) {
+        SA.lpSecurityDescriptor = pSD;
+        CreateDirectoryW(SeedDir.wstring().c_str(), &SA);
+        LocalFree(pSD);
+      } else {
+        std::filesystem::create_directories(SeedDir, EC);
+      }
+    }
+#else
+    SeedDir = std::filesystem::temp_directory_path(EC);
+#endif
     std::string SeedFileName = "memllvm_session_" + Twine::utohexstr(CwdHash).str() + ".seed";
-    std::filesystem::path SeedPath = TempDir / SeedFileName;
+    std::filesystem::path SeedPath = SeedDir / SeedFileName;
 
     bool ValidFile = false;
-    if (std::filesystem::exists(SeedPath)) {
+    if (!std::filesystem::is_symlink(SeedPath, EC) &&
+        std::filesystem::is_regular_file(SeedPath, EC)) {
+      auto FileSize = std::filesystem::file_size(SeedPath, EC);
       auto LastWrite = std::filesystem::last_write_time(SeedPath, EC);
-      if (!EC) {
+      if (!EC && FileSize > 0 && FileSize < 128) {
         auto Now = std::filesystem::file_time_type::clock::now();
         auto AgeSeconds = std::chrono::duration_cast<std::chrono::seconds>(Now - LastWrite).count();
         if (AgeSeconds >= 0 && AgeSeconds < 60) {
           std::ifstream In(SeedPath.string());
-          if (In >> Cfg.Seed >> Cfg.Rot >> Cfg.Mul >> Cfg.Xor) {
-            if (Cfg.Rot >= 1 && Cfg.Rot <= 31 && (Cfg.Mul % 2 == 1)) {
+          uint32_t Seed = 0, Rot = 0, Mul = 0, Xor = 0;
+          std::string Trailing;
+          if ((In >> Seed >> Rot >> Mul >> Xor) && !(In >> Trailing)) {
+            if (Seed != 0 && Rot >= 1 && Rot <= 31 && Mul > 0 && (Mul & 1u) == 1u && Xor <= 0xFFu) {
+              Cfg.Seed = Seed;
+              Cfg.Rot  = Rot;
+              Cfg.Mul  = Mul;
+              Cfg.Xor  = Xor;
               ValidFile = true;
               std::filesystem::last_write_time(SeedPath, Now, EC);
             }
@@ -106,18 +149,25 @@ const HashConfig &getGlobalHashConfig() {
     }
 
     if (!ValidFile) {
-      std::random_device RD;
-      std::mt19937 Gen(RD() ^ (uint32_t)std::chrono::steady_clock::now().time_since_epoch().count());
-      std::uniform_int_distribution<uint32_t> SeedDist(0x10000000, 0xEFFFFFFF);
-      std::uniform_int_distribution<uint32_t> RotDist(7, 25);
       static const uint32_t Muls[] = {1, 3, 5, 7, 9, 13, 17, 31, 33, 37, 65, 127};
-      std::uniform_int_distribution<size_t> MulDist(0, (sizeof(Muls) / sizeof(Muls[0])) - 1);
-      std::uniform_int_distribution<uint32_t> XorDist(0, 0xFF);
+      uint32_t RandVals[4] = {};
+      bool GotCSPRNG = false;
+#ifdef _WIN32
+      if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(RandVals),
+                          sizeof(RandVals), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0) {
+        GotCSPRNG = true;
+      }
+#endif
+      if (!GotCSPRNG) {
+        std::random_device RD;
+        std::mt19937 Gen(RD() ^ (uint32_t)std::chrono::steady_clock::now().time_since_epoch().count());
+        for (uint32_t &V : RandVals) V = Gen();
+      }
 
-      Cfg.Seed = SeedDist(Gen);
-      Cfg.Rot  = RotDist(Gen);
-      Cfg.Mul  = Muls[MulDist(Gen)];
-      Cfg.Xor  = XorDist(Gen);
+      Cfg.Seed = 0x10000000u + (RandVals[0] % (0xEFFFFFFFu - 0x10000000u + 1u));
+      Cfg.Rot  = 7u + (RandVals[1] % (25u - 7u + 1u));
+      Cfg.Mul  = Muls[RandVals[2] % (sizeof(Muls) / sizeof(Muls[0]))];
+      Cfg.Xor  = RandVals[3] & 0xFFu;
 
       std::ofstream Out(SeedPath.string(), std::ios::trunc);
       if (Out) {
@@ -328,8 +378,8 @@ Function *findOrSynthesizeEntryPoint(Module &M) {
     BasicBlock *BB = BasicBlock::Create(Ctx, "entry", MainFn);
     IRBuilder<> B(BB);
 
-    // In flat binary / raw machine code execution, resources cannot be loaded from the host process.
-    // Instead, probe and load companion resource DLL matching module name (e.g. Notepad4.dll).
+    // Resolve companion resource DLL strictly relative to the host executable
+    // directory using safe search flags (no bare-name CWD/PATH fallback).
     StringRef SrcFile = M.getSourceFileName();
     size_t DotPos = SrcFile.rfind('.');
     size_t SlashPos = SrcFile.find_last_of("/\\");
@@ -338,18 +388,83 @@ Function *findOrSynthesizeEntryPoint(Module &M) {
                                ? SrcFile.substr(StartPos, DotPos - StartPos).str()
                                : "resources";
     std::string DllName = BaseName + ".dll";
+    size_t DllNameLen = DllName.size() + 1;
 
-    FunctionCallee LoadLib = M.getOrInsertFunction("LoadLibraryA", FunctionType::get(PtrTy, {PtrTy}, false));
-    Constant *DllStr = ConstantDataArray::getString(Ctx, DllName, true);
-    GlobalVariable *DllGV = new GlobalVariable(M, DllStr->getType(), true, GlobalValue::PrivateLinkage, DllStr, ".str.res_dll");
-    Value *ResMod = B.CreateCall(LoadLib, {B.CreatePointerCast(DllGV, PtrTy)});
-
-    FunctionCallee GetMod = M.getOrInsertFunction("GetModuleHandleA", FunctionType::get(PtrTy, {PtrTy}, false));
-    Value *HostMod = B.CreateCall(GetMod, {ConstantPointerNull::get(cast<PointerType>(PtrTy))});
-
-    Value *HasResDll = B.CreateIsNotNull(ResMod);
-    Value *HInst = B.CreateSelect(HasResDll, ResMod, HostMod);
+    Type *Int8Ty = Type::getInt8Ty(Ctx);
     Value *NullPtr = ConstantPointerNull::get(cast<PointerType>(PtrTy));
+
+    FunctionCallee GetModFileName = M.getOrInsertFunction(
+        "GetModuleFileNameA", FunctionType::get(Int32Ty, {PtrTy, PtrTy, Int32Ty}, false));
+    FunctionCallee LoadLibEx = M.getOrInsertFunction(
+        "LoadLibraryExA", FunctionType::get(PtrTy, {PtrTy, PtrTy, Int32Ty}, false));
+    FunctionCallee GetMod = M.getOrInsertFunction(
+        "GetModuleHandleA", FunctionType::get(PtrTy, {PtrTy}, false));
+
+    Constant *DllStr = ConstantDataArray::getString(Ctx, DllName, true);
+    GlobalVariable *DllGV = new GlobalVariable(
+        M, DllStr->getType(), true, GlobalValue::PrivateLinkage, DllStr, ".str.res_dll");
+
+    ArrayType *PathBufTy = ArrayType::get(Int8Ty, 512);
+    AllocaInst *PathBuf = B.CreateAlloca(PathBufTy, nullptr, "res_dll_path");
+    Value *PathPtr = B.CreateConstInBoundsGEP2_32(PathBufTy, PathBuf, 0, 0);
+
+    Value *ModLen = B.CreateCall(GetModFileName,
+                                 {NullPtr, PathPtr, ConstantInt::get(Int32Ty, 260)});
+    Value *LenNonZero = B.CreateICmpUGT(ModLen, ConstantInt::get(Int32Ty, 0));
+    Value *LenInRange = B.CreateICmpULT(ModLen, ConstantInt::get(Int32Ty, 260));
+    Value *LenOk = B.CreateAnd(LenNonZero, LenInRange);
+
+    BasicBlock *ScanInitBB = BasicBlock::Create(Ctx, "res_scan_init", MainFn);
+    BasicBlock *ScanLoopBB = BasicBlock::Create(Ctx, "res_scan_loop", MainFn);
+    BasicBlock *ScanCheckBB = BasicBlock::Create(Ctx, "res_scan_check", MainFn);
+    BasicBlock *LoadDllBB = BasicBlock::Create(Ctx, "res_load_dll", MainFn);
+    BasicBlock *DoLoadBB = BasicBlock::Create(Ctx, "res_do_load", MainFn);
+    BasicBlock *DoneProbeBB = BasicBlock::Create(Ctx, "res_done_probe", MainFn);
+
+    B.CreateCondBr(LenOk, ScanInitBB, DoneProbeBB);
+
+    B.SetInsertPoint(ScanInitBB);
+    B.CreateBr(ScanLoopBB);
+
+    B.SetInsertPoint(ScanLoopBB);
+    PHINode *IdxPhi = B.CreatePHI(Int32Ty, 2, "slash_idx");
+    IdxPhi->addIncoming(ModLen, ScanInitBB);
+    Value *AtStart = B.CreateICmpEQ(IdxPhi, ConstantInt::get(Int32Ty, 0));
+    B.CreateCondBr(AtStart, DoneProbeBB, ScanCheckBB);
+
+    B.SetInsertPoint(ScanCheckBB);
+    Value *PrevIdx = B.CreateSub(IdxPhi, ConstantInt::get(Int32Ty, 1));
+    Value *ChPtr = B.CreateInBoundsGEP(Int8Ty, PathPtr, PrevIdx);
+    Value *Ch = B.CreateLoad(Int8Ty, ChPtr);
+    Value *IsBackslash = B.CreateICmpEQ(Ch, ConstantInt::get(Int8Ty, '\\'));
+    Value *IsSlash = B.CreateICmpEQ(Ch, ConstantInt::get(Int8Ty, '/'));
+    Value *IsSep = B.CreateOr(IsBackslash, IsSlash);
+    IdxPhi->addIncoming(PrevIdx, ScanCheckBB);
+    B.CreateCondBr(IsSep, LoadDllBB, ScanLoopBB);
+
+    B.SetInsertPoint(LoadDllBB);
+    uint32_t MaxDirLen = (DllNameLen < 512) ? static_cast<uint32_t>(512 - DllNameLen) : 0u;
+    Value *CanFit = B.CreateICmpULE(IdxPhi, ConstantInt::get(Int32Ty, MaxDirLen));
+    B.CreateCondBr(CanFit, DoLoadBB, DoneProbeBB);
+
+    B.SetInsertPoint(DoLoadBB);
+    Value *DstPtr = B.CreateInBoundsGEP(Int8Ty, PathPtr, IdxPhi);
+    B.CreateMemCpy(DstPtr, Align(1), DllGV, Align(1), ConstantInt::get(Int32Ty, DllNameLen));
+    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR (0x100) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
+    Value *LoadedMod = B.CreateCall(
+        LoadLibEx, {PathPtr, NullPtr, ConstantInt::get(Int32Ty, 0x00000900)});
+    B.CreateBr(DoneProbeBB);
+
+    B.SetInsertPoint(DoneProbeBB);
+    PHINode *ResModPhi = B.CreatePHI(PtrTy, 4, "res_mod");
+    ResModPhi->addIncoming(NullPtr, BB);
+    ResModPhi->addIncoming(NullPtr, ScanLoopBB);
+    ResModPhi->addIncoming(NullPtr, LoadDllBB);
+    ResModPhi->addIncoming(LoadedMod, DoLoadBB);
+
+    Value *HostMod = B.CreateCall(GetMod, {NullPtr});
+    Value *HasResDll = B.CreateIsNotNull(ResModPhi);
+    Value *HInst = B.CreateSelect(HasResDll, ResModPhi, HostMod);
     Constant *EmptyStr = ConstantDataArray::getString(Ctx, "", true);
     GlobalVariable *EmptyGV = new GlobalVariable(M, EmptyStr->getType(), true, GlobalValue::PrivateLinkage, EmptyStr, ".str.empty_cmd");
     Value *CmdLine = B.CreatePointerCast(EmptyGV, PtrTy);

@@ -31,6 +31,7 @@ Write-Host ("[+] Local SDK Directory : " + $currentDir) -ForegroundColor Green
 $repo = "Laster-dev/MemLLVM"
 $latestReleaseApi = "https://api.github.com/repos/$repo/releases/latest"
 $directDownloadUrl = "https://github.com/$repo/releases/latest/download/MemLLVM-SDK-windows-x64.zip"
+$directSha256Url = "https://github.com/$repo/releases/latest/download/MemLLVM-SDK-windows-x64.zip.sha256"
 
 Write-Host "[*] Checking for the latest release on GitHub..." -ForegroundColor Yellow
 
@@ -86,31 +87,91 @@ if (-not $Force -and [Environment]::UserInteractive) {
 $tempBase = [System.IO.Path]::GetTempPath()
 $randId = [System.Guid]::NewGuid().ToString().Substring(0, 8)
 $tempZip = Join-Path $tempBase "MemLLVM-SDK-update-$randId.zip"
+$tempSha = Join-Path $tempBase "MemLLVM-SDK-update-$randId.zip.sha256"
 $tempExtractDir = Join-Path $tempBase "MemLLVM-SDK-unpack-$randId"
 
-try {
-    Write-Host ""
-    Write-Host "[*] Downloading latest MemLLVM-SDK package from GitHub..." -ForegroundColor Cyan
-    Write-Host ("    URL: " + $directDownloadUrl) -ForegroundColor Gray
-
-    $hasCurl = $false
+function Invoke-DownloadFile {
+    param(
+        [string]$Url,
+        [string]$OutPath
+    )
     $cmd = Get-Command curl.exe -ErrorAction SilentlyContinue
     if ($cmd) {
-        $curlPath = $cmd.Source
-        $hasCurl = $true
-    }
-
-    if ($hasCurl) {
-        & $curlPath -f -L --progress-bar -o $tempZip $directDownloadUrl
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tempZip)) {
-            throw "curl download failed with exit code $LASTEXITCODE"
+        & $cmd.Source -f -L --progress-bar -o $OutPath $Url
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $OutPath)) {
+            throw "curl download failed ($Url) with exit code $LASTEXITCODE"
         }
     } else {
         [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 -bor [System.Net.SecurityProtocolType]::Tls13
         $webClient = New-Object System.Net.WebClient
         $webClient.Headers.Add("User-Agent", "MemLLVM-SDK-Updater")
-        $webClient.DownloadFile($directDownloadUrl, $tempZip)
+        $webClient.DownloadFile($Url, $OutPath)
     }
+}
+
+function Sync-MemLLVMEnvironment {
+    param([string]$SdkDir)
+    $oldDir = [Environment]::GetEnvironmentVariable('MEMLLVM_DIR', 'User')
+    $oldLLVMDir = [Environment]::GetEnvironmentVariable('LLVMInstallDir', 'User')
+    $oldPathStr = [Environment]::GetEnvironmentVariable('PATH', 'User')
+    if ([string]::IsNullOrWhiteSpace($oldPathStr)) { $oldPathStr = '' }
+    $pathParts = @($oldPathStr -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+
+    [Environment]::SetEnvironmentVariable('MEMLLVM_DIR', $SdkDir, 'User')
+
+    $newBin = Join-Path $SdkDir 'bin'
+    $newTools = Join-Path $SdkDir 'Tools'
+    $toolchainDir = Join-Path $SdkDir 'toolchain'
+    $toolchainBin = Join-Path $toolchainDir 'bin'
+    $hasBundledToolchain = (Test-Path (Join-Path $toolchainBin 'clang-cl.exe'))
+    if (-not $hasBundledToolchain -and (Test-Path (Join-Path $newBin 'clang-cl.exe'))) {
+        $toolchainDir = $SdkDir
+        $toolchainBin = $newBin
+        $hasBundledToolchain = $true
+    }
+    if ($hasBundledToolchain) {
+        [Environment]::SetEnvironmentVariable('LLVMInstallDir', $toolchainDir, 'User')
+    }
+
+    $cleanedPath = [System.Collections.Generic.List[string]]::new()
+    foreach ($entry in $pathParts) {
+        $p = $entry.TrimEnd('\')
+        $isMatchOld = ($oldDir -and ($p.StartsWith($oldDir, [StringComparison]::OrdinalIgnoreCase)))
+        $isMatchOldLLVM = ($oldLLVMDir -and ($p.StartsWith($oldLLVMDir, [StringComparison]::OrdinalIgnoreCase)))
+        $isMatchNew = ($p.StartsWith($SdkDir, [StringComparison]::OrdinalIgnoreCase))
+        $isGenericMemLLVM = ($p -match '\\MemLLVM(-SDK.*)?\\(bin|Tools|toolchain\\bin)$')
+        if (-not ($isMatchOld -or $isMatchOldLLVM -or $isMatchNew -or $isGenericMemLLVM)) {
+            $cleanedPath.Add($entry)
+        }
+    }
+
+    if (Test-Path $newTools) { $cleanedPath.Insert(0, $newTools) }
+    if (Test-Path $newBin)   { $cleanedPath.Insert(0, $newBin) }
+    if ($hasBundledToolchain -and (Test-Path $toolchainBin)) {
+        $cleanedPath.Insert(0, $toolchainBin)
+    }
+
+    [Environment]::SetEnvironmentVariable('PATH', ($cleanedPath -join ';'), 'User')
+}
+
+try {
+    Write-Host ""
+    Write-Host "[*] Downloading latest MemLLVM-SDK package and SHA-256 manifest from GitHub..." -ForegroundColor Cyan
+    Write-Host ("    URL: " + $directDownloadUrl) -ForegroundColor Gray
+
+    Invoke-DownloadFile -Url $directDownloadUrl -OutPath $tempZip
+    Invoke-DownloadFile -Url $directSha256Url -OutPath $tempSha
+
+    $shaContent = (Get-Content -Path $tempSha -Raw -ErrorAction Stop).Trim()
+    if ($shaContent -notmatch '^(?<hash>[0-9a-fA-F]{64})(?:\s+\*?.+)?$') {
+        throw "Invalid SHA-256 manifest format in downloaded checksum file."
+    }
+    $expectedHash = $matches['hash'].ToLowerInvariant()
+    $actualHash = (Get-FileHash -Path $tempZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $expectedHash) {
+        throw "SHA-256 verification failed! Expected $expectedHash, got $actualHash. Aborting before extraction."
+    }
+    Write-Host ("[+] SHA-256 verified: " + $actualHash) -ForegroundColor Green
 
     $zipSize = (Get-Item $tempZip).Length / 1MB
     Write-Host ("[+] Download completed successfully! ($([math]::Round($zipSize, 2)) MB)") -ForegroundColor Green
@@ -145,13 +206,12 @@ try {
 
     Write-Host "[+] Local SDK files updated successfully!" -ForegroundColor Green
 
-    # Re-run environment setup to ensure paths and LLVMInstallDir are properly synchronized
-    $setupScript = Join-Path $currentDir "setup_env.ps1"
-    if (Test-Path $setupScript) {
-        Write-Host ""
-        Write-Host "[*] Synchronizing environment variables with setup_env.ps1..." -ForegroundColor Cyan
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $setupScript
-    }
+    # Apply environment variable updates using the already-trusted updater logic
+    # instead of executing the freshly extracted setup_env.ps1.
+    Write-Host ""
+    Write-Host "[*] Synchronizing environment variables..." -ForegroundColor Cyan
+    Sync-MemLLVMEnvironment -SdkDir $currentDir
+    Write-Host "[+] Environment variables synchronized!" -ForegroundColor Green
 
     Write-Host ""
     Write-Host "=======================================================================" -ForegroundColor Cyan
@@ -162,9 +222,12 @@ try {
     Write-Host ("[-] Update failed: " + $_.Exception.Message) -ForegroundColor Red
     exit 1
 } finally {
-    # Clean up temporary zip and unpack folder
+    # Clean up temporary zip, checksum, and unpack folder
     if (Test-Path $tempZip) {
         Remove-Item -Force $tempZip -ErrorAction SilentlyContinue
+    }
+    if (Test-Path $tempSha) {
+        Remove-Item -Force $tempSha -ErrorAction SilentlyContinue
     }
     if (Test-Path $tempExtractDir) {
         Remove-Item -Recurse -Force $tempExtractDir -ErrorAction SilentlyContinue

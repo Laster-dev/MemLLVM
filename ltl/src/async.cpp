@@ -52,6 +52,23 @@ bool __cdecl __ExceptionPtrToBool(const void* ep) noexcept {
     return (ep && *(void**)ep != nullptr);
 }
 
+bool __cdecl __ExceptionPtrCompare(const void* lhs, const void* rhs) noexcept {
+    const void* p1 = lhs ? *(const void* const*)lhs : nullptr;
+    const void* p2 = rhs ? *(const void* const*)rhs : nullptr;
+    return p1 == p2;
+}
+
+void __cdecl __ExceptionPtrSwap(void* lhs, void* rhs) noexcept {
+    if (!lhs || !rhs) return;
+    void* tmp = *(void**)lhs;
+    *(void**)lhs = *(void**)rhs;
+    *(void**)rhs = tmp;
+}
+
+void __cdecl __ExceptionPtrCurrentException(void* ep) noexcept {
+    if (ep) *(void**)ep = nullptr;
+}
+
 void __cdecl __ExceptionPtrRethrow(const void*) {
     ExitProcess(0xC0000005);
 }

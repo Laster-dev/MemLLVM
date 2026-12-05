@@ -32,3 +32,11 @@
 // Automatically merge .rdata into .text to eliminate 4KB PE section padding
 #pragma comment(linker, "/merge:.rdata=.text")
 
+// ltl.lib / ltl_format.lib are built against the static CRT (/MT). Emit a
+// clear mismatch tag when a translation unit compiles with /MD or /MDd.
+#ifdef _DLL
+#pragma detect_mismatch("MemLLVM_LTL", "MD_is_unsupported_use_MT")
+#else
+#pragma detect_mismatch("MemLLVM_LTL", "MT")
+#endif
+

@@ -35,7 +35,13 @@ PreservedAnalyses GlobalSectionPass::run(Module &M, ModuleAnalysisManager &MAM) 
     MDNode *MD = LinkerOptions->getOperand(i);
     for (unsigned j = 0; j < MD->getNumOperands(); ++j) {
       if (auto *MDS = dyn_cast<MDString>(MD->getOperand(j))) {
-        if (MDS->getString().contains("/merge:.rdata=.text")) HasMergeRdata = true;
+        StringRef Opt = MDS->getString();
+        if (Opt.contains("/merge:.rdata=.text")) HasMergeRdata = true;
+        if (Opt.contains("RuntimeLibrary=MD_")) {
+          errs() << "[MemLLVM] WARNING: module '" << M.getName()
+                 << "' was compiled with /MD (dynamic CRT), but ltl.lib is built with /MT. "
+                 << "Pass /MT when compiling your translation units to avoid /failifmismatch.\n";
+        }
       }
     }
   }
