@@ -38,15 +38,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # The MemLLVM pass plugin is statically linked against a private
-          # LLVM build. Official LLVM release binaries are NOT C++-ABI
-          # compatible with it: the plugin registers but the first pass run
-          # dies with STATUS_HEAP_CORRUPTION (0xC0000374). Verified locally:
-          # same 22.1.8 commit from the official NSIS installer crashes,
-          # the pinned dev build works. So ship the exact clang-cl.exe plus
-          # builtin headers the plugin was built against, committed at
-          # release_artifacts/clang-plugin-toolchain.zip (layout:
-          # bin/clang-cl.exe, bin/lld-link.exe + lib/clang/22/include).
           $dest = "C:\LLVM-22-plugin"
           if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
           Expand-Archive -Path "release_artifacts/clang-plugin-toolchain.zip" -DestinationPath $dest -Force
@@ -73,10 +64,6 @@ jobs:
       - name: Stage Plugin DLL at bin/ (MEMLLVM_DIR expects it there)
         shell: pwsh
         run: |
-          # The pass plugin flag is -fpass-plugin="$(MEMLLVM_DIR)bin\MemLLVM.dll"
-          # where MEMLLVM_DIR resolves to the repository root. Locally bin/ is a
-          # build output; on the runner the precommitted plugin lives in
-          # release_artifacts/, so stage a copy at the expected location.
           New-Item -ItemType Directory -Path "bin" -Force | Out-Null
           Copy-Item "release_artifacts/MemLLVM.dll" "bin/MemLLVM.dll" -Force
           Write-Host "[+] Staged bin/MemLLVM.dll ($((Get-Item 'bin/MemLLVM.dll').Length) bytes)"
@@ -86,11 +73,6 @@ jobs:
         run: |
           $root = (Get-Location).Path
           $proj = Join-Path $root "examples\mimikatz"
-          # /p: overrides exist because Directory.Build.props carries local-machine
-          # defaults: LLVMInstallDir (CI unpacks the pinned toolchain to
-          # C:\LLVM-22-plugin) and MemLLVMPython (the runner's python is on
-          # PATH). MEMLLVM_DIR is derived from the props file location, so no
-          # override is needed.
           msbuild "examples\mimikatz\mimikatz\mimikatz.vcxproj" `
             /p:Configuration=Release /p:Platform=x64 `
             "/p:SolutionDir=$proj\" `
@@ -216,9 +198,8 @@ jobs:
           if-no-files-found: error
 
   # ------------------------------------------------------------------
-  # Job 3: verify precommitted artifacts, package SDK/tests/CSLoader
-  # source, and publish the GitHub release. Waits for mimikatz and
-  # examples builds so the fresh .bin files land in the same release.
+  # Job 3: verify precommitted artifacts, package clean SDK + tests +
+  # CSLoader source, and publish the GitHub release.
   # ------------------------------------------------------------------
   release:
     name: Build & Release Flat Binaries
@@ -286,68 +267,44 @@ jobs:
           Write-Host "=========================================================="
           Write-Host "[+] All release artifacts verified successfully."
 
-      - name: Package SDK Distribution Archive
+      - name: Package Clean SDK Distribution Archive
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $sdk = "MemLLVM-SDK"
           if (Test-Path $sdk) { Remove-Item -Recurse -Force $sdk }
-          New-Item -ItemType Directory -Path "$sdk/bin" -Force
-          New-Item -ItemType Directory -Path "$sdk/lib" -Force
-          New-Item -ItemType Directory -Path "$sdk/include" -Force
-          New-Item -ItemType Directory -Path "$sdk/ltl" -Force
-          New-Item -ItemType Directory -Path "$sdk/Tools" -Force
-          New-Item -ItemType Directory -Path "$sdk/src" -Force
-          New-Item -ItemType Directory -Path "$sdk/toolchain" -Force
-          New-Item -ItemType Directory -Path "$sdk/vs" -Force
+          New-Item -ItemType Directory -Path "$sdk/bin" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$sdk/lib" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$sdk/include" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$sdk/Tools" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$sdk/toolchain" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$sdk/vs" -Force | Out-Null
 
           # 0. Embed hermetic plugin-compatible toolchain directly into SDK
           Expand-Archive -Path "release_artifacts/clang-plugin-toolchain.zip" -DestinationPath "$sdk/toolchain" -Force
           Write-Host "[+] Embedded clang-plugin-toolchain into $sdk/toolchain"
 
-          # 1. bin & lib
+          # 1. Core plugin & freestanding static runtime libraries
           Copy-Item "release_artifacts/MemLLVM.dll" "$sdk/bin/" -Force
-          if (Test-Path "ltl/ltl.lib") {
-            Copy-Item "ltl/ltl.lib" "$sdk/lib/" -Force
-          }
+          Copy-Item "ltl/ltl.lib" "$sdk/lib/" -Force
           if (Test-Path "ltl/ltl_format.lib") {
             Copy-Item "ltl/ltl_format.lib" "$sdk/lib/" -Force
           }
-          if (Test-Path "build/MemLLVM/Release/MemLLVM.lib") {
-            Copy-Item "build/MemLLVM/Release/MemLLVM.lib" "$sdk/lib/" -Force
-          }
 
-          # 2. include
-          Copy-Item "MemLLVM/*.h" "$sdk/include/" -Force
+          # 2. Freestanding runtime headers only (no compiler plugin internals/tests/examples)
           if (Test-Path "ltl/include") {
             Copy-Item -Recurse "ltl/include/*" "$sdk/include/" -Force
           }
 
-          # 3. LTL runtime
-          Copy-Item -Recurse "ltl/*" "$sdk/ltl/" -Force
+          # 3. Native packer tool only (no SCLoader / test / legacy Python tools)
+          Copy-Item "Tools/memllvm_pack.exe" "$sdk/Tools/" -Force
 
-          # 4. Tools (SCLoader GUI runner, CLI runner, native packer, and legacy extractor)
-          Copy-Item "Tools/SCLoader.exe" "$sdk/Tools/" -Force
-          if (Test-Path "Tools/scloader_cli.exe") {
-            Copy-Item "Tools/scloader_cli.exe" "$sdk/Tools/" -Force
-          }
-          if (Test-Path "Tools/memllvm_pack.exe") {
-            Copy-Item "Tools/memllvm_pack.exe" "$sdk/Tools/" -Force
-          }
-          if (Test-Path "Tools/extract_flat_bin.py") {
-            Copy-Item "Tools/extract_flat_bin.py" "$sdk/Tools/" -Force
-          }
-
-          # 4b. Visual Studio MSBuild props/targets & Project Templates
+          # 4. Visual Studio MSBuild props/targets, GUI property page & templates
           if (Test-Path "vs") {
             Copy-Item -Recurse "vs/*" "$sdk/vs/" -Force
           }
 
-          # 5. Full Source Code & Setup Scripts
-          Copy-Item -Recurse "MemLLVM/*" "$sdk/src/" -Force
-          if (Test-Path "Resolver.c") {
-            Copy-Item "Resolver.c" "$sdk/src/" -Force
-          }
-          Copy-Item "CMakeLists.txt" "$sdk/" -Force
+          # 5. Setup, Auto-Updater & Docs
           Copy-Item "readme.md" "$sdk/" -Force
           Copy-Item "readme_zh.md" "$sdk/" -Force
           Copy-Item "setup_env.bat" "$sdk/" -Force
@@ -355,9 +312,10 @@ jobs:
           Copy-Item "update.bat" "$sdk/" -Force
           Copy-Item "update.ps1" "$sdk/" -Force
 
-          # 6. Compress minimal usable SDK into zip package (no heavy examples)
+          # 6. Compress clean SDK package (no SCLoader, no plugin src, no tests, no examples/imgui)
+          if (Test-Path "MemLLVM-SDK-windows-x64.zip") { Remove-Item -Force "MemLLVM-SDK-windows-x64.zip" }
           Compress-Archive -Path "$sdk/*" -DestinationPath "MemLLVM-SDK-windows-x64.zip" -Force
-          Write-Host "[+] Created minimal MemLLVM-SDK-windows-x64.zip ($([math]::Round((Get-Item 'MemLLVM-SDK-windows-x64.zip').Length / 1MB, 2)) MB)"
+          Write-Host "[+] Created clean MemLLVM-SDK-windows-x64.zip ($([math]::Round((Get-Item 'MemLLVM-SDK-windows-x64.zip').Length / 1MB, 2)) MB)"
           $sdkSha256 = (Get-FileHash -Path "MemLLVM-SDK-windows-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$sdkSha256 *MemLLVM-SDK-windows-x64.zip" | Set-Content -Path "MemLLVM-SDK-windows-x64.zip.sha256" -Encoding ASCII
           Write-Host "[+] Created MemLLVM-SDK-windows-x64.zip.sha256 ($sdkSha256)"
@@ -366,7 +324,7 @@ jobs:
         shell: pwsh
         run: |
           $tempDir = "temp_tests_pkg/tests"
-          if (Test-Path "temp_tests_pkg") { Remove-Item -Recurse -Force $tempDir }
+          if (Test-Path "temp_tests_pkg") { Remove-Item -Recurse -Force "temp_tests_pkg" }
           New-Item -ItemType Directory -Path $tempDir -Force
 
           $files = Get-ChildItem "tests" -File | Where-Object {
@@ -379,14 +337,12 @@ jobs:
           }
 
           Compress-Archive -Path "temp_tests_pkg/*" -DestinationPath "MemLLVM-Tests.zip" -Force
-          Remove-Item -Recurse -Force $tempDir
+          Remove-Item -Recurse -Force "temp_tests_pkg"
           Write-Host "[+] Created MemLLVM-Tests.zip ($([math]::Round((Get-Item 'MemLLVM-Tests.zip').Length / 1024.0, 2)) KB)"
 
       - name: Package CSLoader Source Archive
         shell: pwsh
         run: |
-          # CSLoader ships as source only (no CI build): the CUI shellcode
-          # loader project, built locally with VS. Strip the stale binary.
           $tempDir = "temp_csloader/CSLoader"
           if (Test-Path "temp_csloader") { Remove-Item -Recurse -Force "temp_csloader" }
           New-Item -ItemType Directory -Path $tempDir -Force
@@ -424,16 +380,15 @@ jobs:
             All application targets are standalone, self-relocating flat machine code images (.bin) runnable directly in memory.
 
             ### Release Assets:
-            - **`MemLLVM-SDK-windows-x64.zip`**: Minimal self-contained core SDK distribution with embedded binary-aligned compiler toolchain:
-              - `setup_env.bat`: One-click environment setup (auto-binds `MEMLLVM_DIR`, sets `LLVMInstallDir` to embedded `toolchain/` for seamless Visual Studio integration, and adds `bin/`, `toolchain/bin/`, and `Tools/` to `PATH`)
+            - **`MemLLVM-SDK-windows-x64.zip`**: Minimal, clean core SDK distribution with embedded binary-aligned compiler toolchain:
+              - `setup_env.bat`: One-click environment setup (auto-binds `MEMLLVM_DIR`, sets `LLVMInstallDir` to embedded `toolchain/` for seamless Visual Studio integration, and installs VS Property Page & Project Templates)
+              - `update.bat`: SHA-256 verified self-updater
               - `toolchain/`: Embedded hermetic Clang compiler (`clang-cl.exe` + builtin headers, LLVM 22.1.8 commit ca7933e4, 100% ABI compatible with `MemLLVM.dll` out of the box)
               - `bin/`: `MemLLVM.dll` LLVM Pass Plugin
-              - `lib/`: `MemLLVM.lib` import library, `ltl.lib` freestanding runtime, and `ltl_format.lib`
-              - `include/`: Pass headers & API definitions
-              - `ltl/`: Freestanding C/C++ runtime headers and runtime libraries
-              - `Tools/`: `SCLoader.exe` interactive GUI payload runner, `scloader_cli.exe` command-line payload runner, and `memllvm_pack.exe` zero-dependency native flat binary packer
-              - `vs/`: `MemLLVM.props`, `MemLLVM.targets`, and ready-to-use Visual Studio Project Templates (Console C++20 & Win32 GUI)
-              - `src/`: Complete C++ source code of LLVM passes
+              - `lib/`: `ltl.lib` and `ltl_format.lib` freestanding runtimes
+              - `include/`: LTL freestanding C/C++20 runtime headers
+              - `Tools/`: `memllvm_pack.exe` zero-dependency native flat binary packer
+              - `vs/`: `MemLLVM.props`, `MemLLVM.targets`, `MemLLVM.xml` (Visual Studio Property Page UI), and VS Project Templates (Console C++20 & Win32 GUI)
             - **`clang-plugin-toolchain.zip`**: Standalone download of the hermetic Clang compiler toolchain
             - **`MemLLVM-Tests.zip`**: Representative modern C and C++ test suite containing source `.cpp` files, compiled `.bin` flat binaries, batch verification scripts, and test assets
             - **`CSLoader-source.zip`**: CUI shellcode loader (CSLoader) **source code only** — not built by CI; build locally with Visual Studio

@@ -3,7 +3,11 @@
   <TemplateData>
     <Name>MemLLVM Flat Binary (Win32 GUI)</Name>
     <Description>Creates a standalone, self-relocating Windows x64 GUI flat machine code binary (.bin) using MemLLVM, ClangCL, and freestanding LTL runtime.</Description>
+    <TemplateID>MemLLVM.FlatBinary.Win32Gui.Cpp20</TemplateID>
     <ProjectType>VC</ProjectType>
+    <LanguageTag>cpp</LanguageTag>
+    <PlatformTag>Windows</PlatformTag>
+    <ProjectTypeTag>Desktop</ProjectTypeTag>
     <SortOrder>20</SortOrder>
     <CreateNewFolder>true</CreateNewFolder>
     <DefaultName>MemLLVMWin32App</DefaultName>

@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Rule Name="MemLLVM"
+      DisplayName="MemLLVM"
+      PageTemplate="generic"
+      Order="150"
+      Description="MemLLVM 扁平二进制编译、字符串保护、API 哈希与打包配置"
+      xmlns="http://schemas.microsoft.com/build/2009/properties">
+  <Rule.Categories>
+    <Category Name="Pass" DisplayName="IR Pass 与安全保护" Description="MemLLVM LLVM Pass 编译期转换与混淆参数" />
+    <Category Name="Packing" DisplayName="扁平二进制打包" Description="链接后 .bin 扁平镜像提取设置" />
+    <Category Name="Toolchain" DisplayName="工具链与路径" Description="MemLLVM 插件、运行时库与工具路径" />
+  </Rule.Categories>
+
+  <Rule.DataSource>
+    <DataSource Persistence="ProjectFile" Label="" HasConfigurationCondition="true" />
+  </Rule.DataSource>
+
+  <EnumProperty Name="MemLLVMStringEncrypt"
+                DisplayName="字符串加密级别 (MEMLLVM_STRING_ENCRYPT)"
+                Description="控制 StackStringPass 对全局字符串常量的复合栈缓冲池 JIT 解密与物理抹零策略（修改 Pass 参数后建议执行“重新生成”）。"
+                Category="Pass"
+                Default="1">
+    <EnumValue Name="1" DisplayName="智能加密（跳过 &lt;=2 字节短常量）[默认]" />
+    <EnumValue Name="2" DisplayName="全量强制加密（含所有短常量）" />
+    <EnumValue Name="0" DisplayName="关闭字符串加密" />
+  </EnumProperty>
+
+  <StringProperty Name="MemLLVMHashSeed"
+                  DisplayName="API 多态哈希种子 (MEMLLVM_HASH_SEED)"
+                  Description="显式锁定 API 动态哈希参数（Seed/ROT/MUL/XOR），支持 0x 十六进制或十进制整数；留空则按编译目录自动生成并缓存于 %LOCALAPPDATA%\MemLLVM\。"
+                  Category="Pass" />
+
+  <BoolProperty Name="MemLLVMVerbose"
+                DisplayName="输出详细编译日志 (MEMLLVM_VERBOSE)"
+                Description="启用后将在生成输出窗口打印 API 多态哈希参数、字符串加密数量与 DLL 自动注入日志。"
+                Category="Pass"
+                Default="false" />
+
+  <BoolProperty Name="MemLLVMNoPack"
+                DisplayName="禁用 .bin 扁平镜像自动打包"
+                Description="设为“是”时仅编译链接 PE 可执行文件，不在链接后调用 memllvm_pack.exe 提取位置无关 .bin 镜像。"
+                Category="Packing"
+                Default="false" />
+
+  <StringProperty Name="MemLLVMFlatBinPath"
+                  DisplayName="扁平镜像输出路径 (.bin)"
+                  Description="指定 memllvm_pack.exe 生成的位置无关纯内存扁平镜像文件路径（默认为 $(TargetDir)$(TargetName).bin）。"
+                  Category="Packing"
+                  Subtype="file" />
+
+  <StringProperty Name="MemLLVMPluginPath"
+                  DisplayName="Pass 插件路径 (MemLLVM.dll)"
+                  Description="覆盖 clang-cl 使用的 MemLLVM.dll LLVM Pass 插件路径。"
+                  Category="Toolchain"
+                  Subtype="file" />
+
+  <StringProperty Name="MemLLVMLtlLib"
+                  DisplayName="LTL 运行时库 (ltl.lib)"
+                  Description="覆盖链接时使用的 LTL 独立静态运行时库路径。"
+                  Category="Toolchain"
+                  Subtype="file" />
+
+  <StringProperty Name="MemLLVMPackExe"
+                  DisplayName="扁平打包器路径 (memllvm_pack.exe)"
+                  Description="覆盖链接后提取 .bin 使用的 memllvm_pack.exe 路径。"
+                  Category="Toolchain"
+                  Subtype="file" />
+</Rule>

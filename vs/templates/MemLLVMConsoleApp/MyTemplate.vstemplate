@@ -3,7 +3,11 @@
   <TemplateData>
     <Name>MemLLVM Flat Binary (Console C++20)</Name>
     <Description>Creates a standalone, self-relocating Windows x64 flat machine code binary (.bin) with freestanding C++20 LTL runtime and console I/O.</Description>
+    <TemplateID>MemLLVM.FlatBinary.Console.Cpp20</TemplateID>
     <ProjectType>VC</ProjectType>
+    <LanguageTag>cpp</LanguageTag>
+    <PlatformTag>Windows</PlatformTag>
+    <ProjectTypeTag>Console</ProjectTypeTag>
     <SortOrder>10</SortOrder>
     <CreateNewFolder>true</CreateNewFolder>
     <DefaultName>MemLLVMConsoleApp</DefaultName>

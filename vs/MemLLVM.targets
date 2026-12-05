@@ -2,11 +2,21 @@
 <!--
   MemLLVM.targets - Post-toolchain MSBuild rules for MemLLVM flat binaries.
   Import this AFTER Microsoft.Cpp.targets. Configures freestanding /MT flags,
-  MemLLVM pass plugin, lld-link flat link options, F5 loader debugging, and
-  automatic .bin extraction via Tools\memllvm_pack.exe.
+  MemLLVM pass plugin, lld-link flat link options, and automatic .bin
+  extraction via Tools\memllvm_pack.exe.
 -->
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <PropertyPageSchema Include="$(MSBuildThisFileDirectory)MemLLVM.xml">
+      <Context>Project</Context>
+    </PropertyPageSchema>
+  </ItemGroup>
+
   <PropertyGroup>
+    <MemLLVMStringEncrypt Condition="'$(MemLLVMStringEncrypt)'==''">1</MemLLVMStringEncrypt>
+    <MemLLVMNoPack Condition="'$(MemLLVMNoPack)'==''">false</MemLLVMNoPack>
+    <MemLLVMVerbose Condition="'$(MemLLVMVerbose)'==''">false</MemLLVMVerbose>
+
     <MemLLVMPluginPath Condition="'$(MemLLVMPluginPath)'=='' and Exists('$(MemLLVMDir)bin\MemLLVM.dll')">$(MemLLVMDir)bin\MemLLVM.dll</MemLLVMPluginPath>
     <MemLLVMPluginPath Condition="'$(MemLLVMPluginPath)'=='' and Exists('$(MemLLVMDir)release_artifacts\MemLLVM.dll')">$(MemLLVMDir)release_artifacts\MemLLVM.dll</MemLLVMPluginPath>
 
@@ -21,13 +31,6 @@
 
     <MemLLVMPackExe Condition="'$(MemLLVMPackExe)'==''">$(MemLLVMDir)Tools\memllvm_pack.exe</MemLLVMPackExe>
     <MemLLVMFlatBinPath Condition="'$(MemLLVMFlatBinPath)'==''">$(TargetDir)$(TargetName).bin</MemLLVMFlatBinPath>
-
-    <!-- F5 / Ctrl+F5 debugging launches the generated .bin inside the bundled loader -->
-    <LocalDebuggerCommand Condition="'$(LocalDebuggerCommand)'=='' and '$(MemLLVMLoaderMode)'=='gui'">$(MemLLVMDir)Tools\SCLoader.exe</LocalDebuggerCommand>
-    <LocalDebuggerCommand Condition="'$(LocalDebuggerCommand)'==''">$(MemLLVMDir)Tools\scloader_cli.exe</LocalDebuggerCommand>
-    <LocalDebuggerCommandArguments Condition="'$(LocalDebuggerCommandArguments)'=='' and '$(MemLLVMLoaderMode)'=='gui'">"$(MemLLVMFlatBinPath)"</LocalDebuggerCommandArguments>
-    <LocalDebuggerCommandArguments Condition="'$(LocalDebuggerCommandArguments)'==''">"$(MemLLVMFlatBinPath)" --keep-stdhandles</LocalDebuggerCommandArguments>
-    <LocalDebuggerWorkingDirectory Condition="'$(LocalDebuggerWorkingDirectory)'==''">$(TargetDir)</LocalDebuggerWorkingDirectory>
   </PropertyGroup>
 
   <ItemDefinitionGroup>
@@ -52,11 +55,25 @@
     </Link>
   </ItemDefinitionGroup>
 
+  <Target Name="MemLLVMApplyEnvironment" BeforeTargets="ClCompile" Condition="'$(DesignTimeBuild)' != 'true'">
+    <SetEnv Name="MEMLLVM_STRING_ENCRYPT" Value="$(MemLLVMStringEncrypt)" Prefix="false"
+            Condition="'$(MemLLVMStringEncrypt)'!=''" />
+    <SetEnv Name="MEMLLVM_STRING_ENCRYPT" Value="" Prefix="false"
+            Condition="'$(MemLLVMStringEncrypt)'==''" />
+
+    <SetEnv Name="MEMLLVM_HASH_SEED" Value="$(MemLLVMHashSeed)" Prefix="false"
+            Condition="'$(MemLLVMHashSeed)'!=''" />
+    <SetEnv Name="MEMLLVM_HASH_SEED" Value="" Prefix="false"
+            Condition="'$(MemLLVMHashSeed)'==''" />
+
+    <SetEnv Name="MEMLLVM_VERBOSE" Value="1" Prefix="false"
+            Condition="'$(MemLLVMVerbose)'=='true'" />
+    <SetEnv Name="MEMLLVM_VERBOSE" Value="" Prefix="false"
+            Condition="'$(MemLLVMVerbose)'!='true'" />
+  </Target>
+
   <Target Name="MemLLVMPackFlatBin" AfterTargets="Link" Condition="'$(MemLLVMNoPack)'!='true' and '$(ConfigurationType)'=='Application'">
     <Message Importance="High" Text="[MemLLVM] Packing position-independent flat binary -> $(MemLLVMFlatBinPath)" />
-    <Exec Condition="Exists('$(MemLLVMPackExe)')"
-          Command="&quot;$(MemLLVMPackExe)&quot; &quot;$(TargetPath)&quot; &quot;$(MemLLVMFlatBinPath)&quot;" />
-    <Exec Condition="!Exists('$(MemLLVMPackExe)')"
-          Command="python &quot;$(MemLLVMDir)Tools\extract_flat_bin.py&quot; &quot;$(TargetPath)&quot; &quot;$(MemLLVMFlatBinPath)&quot;" />
+    <Exec Command="&quot;$(MemLLVMPackExe)&quot; &quot;$(TargetPath)&quot; &quot;$(MemLLVMFlatBinPath)&quot;" />
   </Target>
 </Project>

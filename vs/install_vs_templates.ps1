@@ -14,34 +14,51 @@ if ([string]::IsNullOrWhiteSpace($scriptDir)) {
     $scriptDir = (Get-Item .).FullName
 }
 $templatesSrc = Join-Path $scriptDir "templates"
-$docsDir = [Environment]::GetFolderPath('MyDocuments')
-if ([string]::IsNullOrWhiteSpace($docsDir)) {
-    $docsDir = Join-Path $env:USERPROFILE "Documents"
+$docCandidates = [System.Collections.Generic.List[string]]::new()
+$myDocs = [Environment]::GetFolderPath('MyDocuments')
+if (-not [string]::IsNullOrWhiteSpace($myDocs)) { $docCandidates.Add($myDocs) }
+if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+    $profileDocs = Join-Path $env:USERPROFILE "Documents"
+    if ($docCandidates -notcontains $profileDocs) { $docCandidates.Add($profileDocs) }
 }
 
-$vsFolders = @("Visual Studio 2022", "Visual Studio 18", "Visual Studio 17")
+$vsFolders = @("Visual Studio 2026", "Visual Studio 18", "Visual Studio 2022", "Visual Studio 17")
 $targetRoots = [System.Collections.Generic.List[string]]::new()
 
-foreach ($name in $vsFolders) {
-    $vsBase = Join-Path $docsDir $name
-    if (Test-Path $vsBase) {
-        $targetRoots.Add((Join-Path $vsBase "Templates\ProjectTemplates\Visual C++\MemLLVM"))
+foreach ($docsDir in $docCandidates) {
+    foreach ($name in $vsFolders) {
+        $vsBase = Join-Path $docsDir $name
+        if (Test-Path $vsBase) {
+            # Put zips directly under Visual C++\ (matching VS Export Template layout)
+            $root = Join-Path $vsBase "Templates\ProjectTemplates\Visual C++"
+            if ($targetRoots -notcontains $root) { $targetRoots.Add($root) }
+        }
     }
 }
 
-# If no existing VS user directory was detected, default to VS 2022 and VS 18
-if ($targetRoots.Count -eq 0) {
-    $targetRoots.Add((Join-Path $docsDir "Visual Studio 2022\Templates\ProjectTemplates\Visual C++\MemLLVM"))
-    $targetRoots.Add((Join-Path $docsDir "Visual Studio 18\Templates\ProjectTemplates\Visual C++\MemLLVM"))
+# If no existing VS user directory was detected, default to VS 2022, VS 2026, and VS 18
+if ($targetRoots.Count -eq 0 -and $docCandidates.Count -gt 0) {
+    $defaultDocs = $docCandidates[0]
+    $targetRoots.Add((Join-Path $defaultDocs "Visual Studio 2022\Templates\ProjectTemplates\Visual C++"))
+    $targetRoots.Add((Join-Path $defaultDocs "Visual Studio 18\Templates\ProjectTemplates\Visual C++"))
+    $targetRoots.Add((Join-Path $defaultDocs "Visual Studio 2026\Templates\ProjectTemplates\Visual C++"))
 }
 
 $templateNames = @("MemLLVMConsoleApp", "MemLLVMWin32App")
 
 if ($Uninstall) {
     foreach ($root in $targetRoots) {
-        if (Test-Path $root) {
-            Remove-Item -Recurse -Force $root
-            Write-Host ("[+] Removed VS templates from: " + $root) -ForegroundColor Yellow
+        foreach ($tpl in $templateNames) {
+            $zipPath = Join-Path $root "$tpl.zip"
+            if (Test-Path $zipPath) {
+                Remove-Item -Force $zipPath
+                Write-Host ("[+] Removed VS template: " + $zipPath) -ForegroundColor Yellow
+            }
+        }
+        $legacySubdir = Join-Path $root "MemLLVM"
+        if (Test-Path $legacySubdir) {
+            Remove-Item -Recurse -Force $legacySubdir
+            Write-Host ("[+] Removed legacy VS template folder: " + $legacySubdir) -ForegroundColor Yellow
         }
     }
     exit 0
@@ -54,6 +71,10 @@ if (-not (Test-Path $templatesSrc)) {
 
 foreach ($root in $targetRoots) {
     New-Item -ItemType Directory -Path $root -Force | Out-Null
+    $legacySubdir = Join-Path $root "MemLLVM"
+    if (Test-Path $legacySubdir) {
+        Remove-Item -Recurse -Force $legacySubdir -ErrorAction SilentlyContinue
+    }
     foreach ($tpl in $templateNames) {
         $srcDir = Join-Path $templatesSrc $tpl
         if (Test-Path $srcDir) {
@@ -63,4 +84,19 @@ foreach ($root in $targetRoots) {
             Write-Host ("[+] Installed VS template: " + $zipOut) -ForegroundColor Green
         }
     }
+}
+
+# Clear VS ProjectTemplatesCache when IDE is closed so new/updated zips are discovered immediately
+$vsRunning = Get-Process -Name "devenv" -ErrorAction SilentlyContinue
+if (-not $vsRunning -and -not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    $vsLocalRoot = Join-Path $env:LOCALAPPDATA "Microsoft\VisualStudio"
+    if (Test-Path $vsLocalRoot) {
+        Get-ChildItem -Path $vsLocalRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem -Path $_.FullName -Filter "ProjectTemplatesCache*" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue
+            }
+        }
+    }
+} elseif ($vsRunning) {
+    Write-Host "[!] Visual Studio is currently running. Close Visual Studio and re-run setup_env.bat (or restart VS) to refresh templates." -ForegroundColor Yellow
 }
