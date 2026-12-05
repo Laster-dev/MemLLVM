@@ -378,96 +378,106 @@ Function *findOrSynthesizeEntryPoint(Module &M) {
     BasicBlock *BB = BasicBlock::Create(Ctx, "entry", MainFn);
     IRBuilder<> B(BB);
 
-    // Resolve companion resource DLL strictly relative to the host executable
-    // directory using safe search flags (no bare-name CWD/PATH fallback).
-    StringRef SrcFile = M.getSourceFileName();
-    size_t DotPos = SrcFile.rfind('.');
-    size_t SlashPos = SrcFile.find_last_of("/\\");
-    size_t StartPos = (SlashPos == StringRef::npos) ? 0 : SlashPos + 1;
-    std::string BaseName = (DotPos != StringRef::npos && DotPos > StartPos)
-                               ? SrcFile.substr(StartPos, DotPos - StartPos).str()
-                               : "resources";
-    std::string DllName = BaseName + ".dll";
-    size_t DllNameLen = DllName.size() + 1;
-
     Type *Int8Ty = Type::getInt8Ty(Ctx);
     Value *NullPtr = ConstantPointerNull::get(cast<PointerType>(PtrTy));
 
-    FunctionCallee GetModFileName = M.getOrInsertFunction(
-        "GetModuleFileNameA", FunctionType::get(Int32Ty, {PtrTy, PtrTy, Int32Ty}, false));
-    FunctionCallee LoadLibEx = M.getOrInsertFunction(
-        "LoadLibraryExA", FunctionType::get(PtrTy, {PtrTy, PtrTy, Int32Ty}, false));
-    FunctionCallee GetMod = M.getOrInsertFunction(
-        "GetModuleHandleA", FunctionType::get(PtrTy, {PtrTy}, false));
+    bool NeedsHInst = (WinMainFn->arg_size() >= 1 && !WinMainFn->getArg(0)->use_empty());
+    bool NeedsCmdLine = (WinMainFn->arg_size() >= 3 && !WinMainFn->getArg(2)->use_empty());
 
-    Constant *DllStr = ConstantDataArray::getString(Ctx, DllName, true);
-    GlobalVariable *DllGV = new GlobalVariable(
-        M, DllStr->getType(), true, GlobalValue::PrivateLinkage, DllStr, ".str.res_dll");
+    Value *HInst = NullPtr;
+    if (NeedsHInst) {
+      // Resolve companion resource DLL strictly relative to the host executable
+      // directory using safe search flags (no bare-name CWD/PATH fallback).
+      StringRef SrcFile = M.getSourceFileName();
+      size_t DotPos = SrcFile.rfind('.');
+      size_t SlashPos = SrcFile.find_last_of("/\\");
+      size_t StartPos = (SlashPos == StringRef::npos) ? 0 : SlashPos + 1;
+      std::string BaseName = (DotPos != StringRef::npos && DotPos > StartPos)
+                                 ? SrcFile.substr(StartPos, DotPos - StartPos).str()
+                                 : "resources";
+      std::string DllName = BaseName + ".dll";
+      size_t DllNameLen = DllName.size() + 1;
 
-    ArrayType *PathBufTy = ArrayType::get(Int8Ty, 512);
-    AllocaInst *PathBuf = B.CreateAlloca(PathBufTy, nullptr, "res_dll_path");
-    Value *PathPtr = B.CreateConstInBoundsGEP2_32(PathBufTy, PathBuf, 0, 0);
+      FunctionCallee GetModFileName = M.getOrInsertFunction(
+          "GetModuleFileNameA", FunctionType::get(Int32Ty, {PtrTy, PtrTy, Int32Ty}, false));
+      FunctionCallee LoadLibEx = M.getOrInsertFunction(
+          "LoadLibraryExA", FunctionType::get(PtrTy, {PtrTy, PtrTy, Int32Ty}, false));
+      FunctionCallee GetMod = M.getOrInsertFunction(
+          "GetModuleHandleA", FunctionType::get(PtrTy, {PtrTy}, false));
 
-    Value *ModLen = B.CreateCall(GetModFileName,
-                                 {NullPtr, PathPtr, ConstantInt::get(Int32Ty, 260)});
-    Value *LenNonZero = B.CreateICmpUGT(ModLen, ConstantInt::get(Int32Ty, 0));
-    Value *LenInRange = B.CreateICmpULT(ModLen, ConstantInt::get(Int32Ty, 260));
-    Value *LenOk = B.CreateAnd(LenNonZero, LenInRange);
+      Constant *DllStr = ConstantDataArray::getString(Ctx, DllName, true);
+      GlobalVariable *DllGV = new GlobalVariable(
+          M, DllStr->getType(), true, GlobalValue::PrivateLinkage, DllStr, ".str.res_dll");
 
-    BasicBlock *ScanInitBB = BasicBlock::Create(Ctx, "res_scan_init", MainFn);
-    BasicBlock *ScanLoopBB = BasicBlock::Create(Ctx, "res_scan_loop", MainFn);
-    BasicBlock *ScanCheckBB = BasicBlock::Create(Ctx, "res_scan_check", MainFn);
-    BasicBlock *LoadDllBB = BasicBlock::Create(Ctx, "res_load_dll", MainFn);
-    BasicBlock *DoLoadBB = BasicBlock::Create(Ctx, "res_do_load", MainFn);
-    BasicBlock *DoneProbeBB = BasicBlock::Create(Ctx, "res_done_probe", MainFn);
+      ArrayType *PathBufTy = ArrayType::get(Int8Ty, 512);
+      AllocaInst *PathBuf = B.CreateAlloca(PathBufTy, nullptr, "res_dll_path");
+      Value *PathPtr = B.CreateConstInBoundsGEP2_32(PathBufTy, PathBuf, 0, 0);
 
-    B.CreateCondBr(LenOk, ScanInitBB, DoneProbeBB);
+      Value *ModLen = B.CreateCall(GetModFileName,
+                                   {NullPtr, PathPtr, ConstantInt::get(Int32Ty, 260)});
+      Value *LenNonZero = B.CreateICmpUGT(ModLen, ConstantInt::get(Int32Ty, 0));
+      Value *LenInRange = B.CreateICmpULT(ModLen, ConstantInt::get(Int32Ty, 260));
+      Value *LenOk = B.CreateAnd(LenNonZero, LenInRange);
 
-    B.SetInsertPoint(ScanInitBB);
-    B.CreateBr(ScanLoopBB);
+      BasicBlock *ScanInitBB = BasicBlock::Create(Ctx, "res_scan_init", MainFn);
+      BasicBlock *ScanLoopBB = BasicBlock::Create(Ctx, "res_scan_loop", MainFn);
+      BasicBlock *ScanCheckBB = BasicBlock::Create(Ctx, "res_scan_check", MainFn);
+      BasicBlock *LoadDllBB = BasicBlock::Create(Ctx, "res_load_dll", MainFn);
+      BasicBlock *DoLoadBB = BasicBlock::Create(Ctx, "res_do_load", MainFn);
+      BasicBlock *DoneProbeBB = BasicBlock::Create(Ctx, "res_done_probe", MainFn);
 
-    B.SetInsertPoint(ScanLoopBB);
-    PHINode *IdxPhi = B.CreatePHI(Int32Ty, 2, "slash_idx");
-    IdxPhi->addIncoming(ModLen, ScanInitBB);
-    Value *AtStart = B.CreateICmpEQ(IdxPhi, ConstantInt::get(Int32Ty, 0));
-    B.CreateCondBr(AtStart, DoneProbeBB, ScanCheckBB);
+      B.CreateCondBr(LenOk, ScanInitBB, DoneProbeBB);
 
-    B.SetInsertPoint(ScanCheckBB);
-    Value *PrevIdx = B.CreateSub(IdxPhi, ConstantInt::get(Int32Ty, 1));
-    Value *ChPtr = B.CreateInBoundsGEP(Int8Ty, PathPtr, PrevIdx);
-    Value *Ch = B.CreateLoad(Int8Ty, ChPtr);
-    Value *IsBackslash = B.CreateICmpEQ(Ch, ConstantInt::get(Int8Ty, '\\'));
-    Value *IsSlash = B.CreateICmpEQ(Ch, ConstantInt::get(Int8Ty, '/'));
-    Value *IsSep = B.CreateOr(IsBackslash, IsSlash);
-    IdxPhi->addIncoming(PrevIdx, ScanCheckBB);
-    B.CreateCondBr(IsSep, LoadDllBB, ScanLoopBB);
+      B.SetInsertPoint(ScanInitBB);
+      B.CreateBr(ScanLoopBB);
 
-    B.SetInsertPoint(LoadDllBB);
-    uint32_t MaxDirLen = (DllNameLen < 512) ? static_cast<uint32_t>(512 - DllNameLen) : 0u;
-    Value *CanFit = B.CreateICmpULE(IdxPhi, ConstantInt::get(Int32Ty, MaxDirLen));
-    B.CreateCondBr(CanFit, DoLoadBB, DoneProbeBB);
+      B.SetInsertPoint(ScanLoopBB);
+      PHINode *IdxPhi = B.CreatePHI(Int32Ty, 2, "slash_idx");
+      IdxPhi->addIncoming(ModLen, ScanInitBB);
+      Value *AtStart = B.CreateICmpEQ(IdxPhi, ConstantInt::get(Int32Ty, 0));
+      B.CreateCondBr(AtStart, DoneProbeBB, ScanCheckBB);
 
-    B.SetInsertPoint(DoLoadBB);
-    Value *DstPtr = B.CreateInBoundsGEP(Int8Ty, PathPtr, IdxPhi);
-    B.CreateMemCpy(DstPtr, Align(1), DllGV, Align(1), ConstantInt::get(Int32Ty, DllNameLen));
-    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR (0x100) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
-    Value *LoadedMod = B.CreateCall(
-        LoadLibEx, {PathPtr, NullPtr, ConstantInt::get(Int32Ty, 0x00000900)});
-    B.CreateBr(DoneProbeBB);
+      B.SetInsertPoint(ScanCheckBB);
+      Value *PrevIdx = B.CreateSub(IdxPhi, ConstantInt::get(Int32Ty, 1));
+      Value *ChPtr = B.CreateInBoundsGEP(Int8Ty, PathPtr, PrevIdx);
+      Value *Ch = B.CreateLoad(Int8Ty, ChPtr);
+      Value *IsBackslash = B.CreateICmpEQ(Ch, ConstantInt::get(Int8Ty, '\\'));
+      Value *IsSlash = B.CreateICmpEQ(Ch, ConstantInt::get(Int8Ty, '/'));
+      Value *IsSep = B.CreateOr(IsBackslash, IsSlash);
+      IdxPhi->addIncoming(PrevIdx, ScanCheckBB);
+      B.CreateCondBr(IsSep, LoadDllBB, ScanLoopBB);
 
-    B.SetInsertPoint(DoneProbeBB);
-    PHINode *ResModPhi = B.CreatePHI(PtrTy, 4, "res_mod");
-    ResModPhi->addIncoming(NullPtr, BB);
-    ResModPhi->addIncoming(NullPtr, ScanLoopBB);
-    ResModPhi->addIncoming(NullPtr, LoadDllBB);
-    ResModPhi->addIncoming(LoadedMod, DoLoadBB);
+      B.SetInsertPoint(LoadDllBB);
+      uint32_t MaxDirLen = (DllNameLen < 512) ? static_cast<uint32_t>(512 - DllNameLen) : 0u;
+      Value *CanFit = B.CreateICmpULE(IdxPhi, ConstantInt::get(Int32Ty, MaxDirLen));
+      B.CreateCondBr(CanFit, DoLoadBB, DoneProbeBB);
 
-    Value *HostMod = B.CreateCall(GetMod, {NullPtr});
-    Value *HasResDll = B.CreateIsNotNull(ResModPhi);
-    Value *HInst = B.CreateSelect(HasResDll, ResModPhi, HostMod);
-    Constant *EmptyStr = ConstantDataArray::getString(Ctx, "", true);
-    GlobalVariable *EmptyGV = new GlobalVariable(M, EmptyStr->getType(), true, GlobalValue::PrivateLinkage, EmptyStr, ".str.empty_cmd");
-    Value *CmdLine = B.CreatePointerCast(EmptyGV, PtrTy);
+      B.SetInsertPoint(DoLoadBB);
+      Value *DstPtr = B.CreateInBoundsGEP(Int8Ty, PathPtr, IdxPhi);
+      B.CreateMemCpy(DstPtr, Align(1), DllGV, Align(1), ConstantInt::get(Int32Ty, DllNameLen));
+      // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR (0x100) | LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800)
+      Value *LoadedMod = B.CreateCall(
+          LoadLibEx, {PathPtr, NullPtr, ConstantInt::get(Int32Ty, 0x00000900)});
+      B.CreateBr(DoneProbeBB);
+
+      B.SetInsertPoint(DoneProbeBB);
+      PHINode *ResModPhi = B.CreatePHI(PtrTy, 4, "res_mod");
+      ResModPhi->addIncoming(NullPtr, BB);
+      ResModPhi->addIncoming(NullPtr, ScanLoopBB);
+      ResModPhi->addIncoming(NullPtr, LoadDllBB);
+      ResModPhi->addIncoming(LoadedMod, DoLoadBB);
+
+      Value *HostMod = B.CreateCall(GetMod, {NullPtr});
+      Value *HasResDll = B.CreateIsNotNull(ResModPhi);
+      HInst = B.CreateSelect(HasResDll, ResModPhi, HostMod);
+    }
+
+    Value *CmdLine = NullPtr;
+    if (NeedsCmdLine) {
+      Constant *EmptyStr = ConstantDataArray::getString(Ctx, "", true);
+      GlobalVariable *EmptyGV = new GlobalVariable(M, EmptyStr->getType(), true, GlobalValue::PrivateLinkage, EmptyStr, ".str.empty_cmd");
+      CmdLine = B.CreatePointerCast(EmptyGV, PtrTy);
+    }
     Value *ShowCmd = ConstantInt::get(Int32Ty, 5); // SW_SHOW = 5
 
     SmallVector<Value *, 4> Args;

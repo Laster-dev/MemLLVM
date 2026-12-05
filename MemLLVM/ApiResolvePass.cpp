@@ -211,6 +211,13 @@ PreservedAnalyses ApiResolvePass::run(Module &M, ModuleAnalysisManager &MAM) {
         NameFn->setLinkage(GlobalValue::WeakODRLinkage);
         ExportedFns.push_back(NameFn);
       }
+      if (Function *HashFn = M.getFunction("MemLLVM_HashAnsi")) {
+        Comdat *CHash = M.getOrInsertComdat("MemLLVM_HashAnsi");
+        CHash->setSelectionKind(Comdat::Any);
+        HashFn->setComdat(CHash);
+        HashFn->setLinkage(GlobalValue::WeakODRLinkage);
+        ExportedFns.push_back(HashFn);
+      }
 
       appendToCompilerUsed(M, ExportedFns);
 

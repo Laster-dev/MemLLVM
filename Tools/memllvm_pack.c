@@ -498,6 +498,19 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    int pe_has_pdata_magic = 0;
+    for (uint16_t i = 0; i < pe.num_sections; ++i) {
+        const PeSection *s = &pe.sections[i];
+        if (is_skip_section(s->name) || strcmp(s->name, ".pdata") == 0) continue;
+        uint32_t copy_len = s->raw_size < s->span ? s->raw_size : s->span;
+        if (copy_len >= 8 && (size_t)s->raw_ptr + copy_len <= pe_size) {
+            if (find_magic_u64(pe_data + s->raw_ptr, copy_len, MEMLLVM_PDATA_MAGIC) != (size_t)-1) {
+                pe_has_pdata_magic = 1;
+                break;
+            }
+        }
+    }
+
     uint32_t base_rva = UINT32_MAX;
     uint32_t max_rva = 0;
     int packed_count = 0;
@@ -510,6 +523,7 @@ int main(int argc, char **argv) {
                    "in flat memory binaries. Use MemLLVM thread-safe local statics or atomics.\n");
         }
         if (is_skip_section(s->name) || s->span == 0) continue;
+        if (strcmp(s->name, ".pdata") == 0 && !pe_has_pdata_magic) continue;
         if (s->virt_addr < base_rva) base_rva = s->virt_addr;
         if (s->virt_addr + s->span > max_rva) max_rva = s->virt_addr + s->span;
         packed_count++;
@@ -554,6 +568,7 @@ int main(int argc, char **argv) {
     for (uint16_t i = 0; i < pe.num_sections; ++i) {
         const PeSection *s = &pe.sections[i];
         if (is_skip_section(s->name) || s->span == 0) continue;
+        if (strcmp(s->name, ".pdata") == 0 && !pe_has_pdata_magic) continue;
         uint32_t off = s->virt_addr - base_rva;
         uint32_t copy_len = s->raw_size < s->span ? s->raw_size : s->span;
         if (copy_len > 0 && (size_t)s->raw_ptr + copy_len <= pe_size) {
@@ -618,6 +633,34 @@ int main(int argc, char **argv) {
     if (has_rsrc_info && rsrc_size > 0) {
         printf("  [+] Resources: Bound MemLLVM_ResourceInfo descriptor at offset 0x%zX\n",
                rsrc_info_idx);
+    }
+
+    int need_stub = (num_relocs > 0 || entry_offset != 0 ||
+                     (has_pdata_info && pdata_count > 0) ||
+                     (has_rsrc_info && rsrc_size > 0));
+
+    if (!need_stub) {
+        FILE *out = fopen(out_path, "wb");
+        if (!out) {
+            fprintf(stderr, "[-] cannot open output file: %s\n", out_path);
+            free(relocs);
+            free(flat_buf);
+            free(pe.sections);
+            free(pe_data);
+            return 1;
+        }
+        fwrite(flat_buf, 1, total_size, out);
+        fclose(out);
+
+        printf("[+] Stub omitted (zero relocs, entry at 0x0, no dynamic descriptors)\n");
+        printf("[+] Wrote %s (%u bytes, %.2f KB)\n",
+               out_path, total_size, (double)total_size / 1024.0);
+
+        free(relocs);
+        free(flat_buf);
+        free(pe.sections);
+        free(pe_data);
+        return 0;
     }
 
     if (total_size < 5) {

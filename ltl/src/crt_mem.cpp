@@ -377,6 +377,7 @@ void* bsearch(const void* key, const void* base, size_t num, size_t size, int (*
 // (gs:[0x10]) to trip OS guard page allocation without skipping pages.
 // Preserves RAX, RCX, RDX, R8, R9, R10, R11 and restores caller RSP.
 __asm__(
+    ".section .text$__chkstk,\"xr\",one_only,__chkstk\n"
     ".intel_syntax noprefix\n"
     ".globl __chkstk\n"
     ".globl _alloca_probe\n"
@@ -403,6 +404,7 @@ __asm__(
     "    mov r11, [rsp+8]\n"
     "    add rsp, 16\n"
     "    ret\n"
+    ".text\n"
 );
 
 const void* __stdcall __std_find_trivial_2(const void* _First, const void* _Last, uint16_t _Val) noexcept {
