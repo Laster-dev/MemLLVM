@@ -309,6 +309,7 @@ jobs:
           Copy-Item "readme_zh.md" "$sdk/" -Force
           Copy-Item "setup_env.bat" "$sdk/" -Force
           Copy-Item "setup_env.ps1" "$sdk/" -Force
+          Copy-Item "uninstall.bat" "$sdk/" -Force
           Copy-Item "update.bat" "$sdk/" -Force
           Copy-Item "update.ps1" "$sdk/" -Force
 

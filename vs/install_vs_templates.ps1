@@ -46,6 +46,22 @@ if ($targetRoots.Count -eq 0 -and $docCandidates.Count -gt 0) {
 
 $templateNames = @("MemLLVMConsoleApp", "MemLLVMWin32App")
 
+function Clear-VsTemplateCache {
+    $vsRunning = Get-Process -Name "devenv" -ErrorAction SilentlyContinue
+    if (-not $vsRunning -and -not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $vsLocalRoot = Join-Path $env:LOCALAPPDATA "Microsoft\VisualStudio"
+        if (Test-Path $vsLocalRoot) {
+            Get-ChildItem -Path $vsLocalRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                Get-ChildItem -Path $_.FullName -Filter "ProjectTemplatesCache*" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                    Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    } elseif ($vsRunning) {
+        Write-Host "[!] Visual Studio is currently running. Close/restart Visual Studio to refresh templates." -ForegroundColor Yellow
+    }
+}
+
 if ($Uninstall) {
     foreach ($root in $targetRoots) {
         foreach ($tpl in $templateNames) {
@@ -61,6 +77,7 @@ if ($Uninstall) {
             Write-Host ("[+] Removed legacy VS template folder: " + $legacySubdir) -ForegroundColor Yellow
         }
     }
+    Clear-VsTemplateCache
     exit 0
 }
 
@@ -86,17 +103,4 @@ foreach ($root in $targetRoots) {
     }
 }
 
-# Clear VS ProjectTemplatesCache when IDE is closed so new/updated zips are discovered immediately
-$vsRunning = Get-Process -Name "devenv" -ErrorAction SilentlyContinue
-if (-not $vsRunning -and -not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-    $vsLocalRoot = Join-Path $env:LOCALAPPDATA "Microsoft\VisualStudio"
-    if (Test-Path $vsLocalRoot) {
-        Get-ChildItem -Path $vsLocalRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-            Get-ChildItem -Path $_.FullName -Filter "ProjectTemplatesCache*" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-                Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue
-            }
-        }
-    }
-} elseif ($vsRunning) {
-    Write-Host "[!] Visual Studio is currently running. Close Visual Studio and re-run setup_env.bat (or restart VS) to refresh templates." -ForegroundColor Yellow
-}
+Clear-VsTemplateCache

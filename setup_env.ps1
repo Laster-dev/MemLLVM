@@ -29,13 +29,26 @@ $pathParts = @($oldPathStr -split ';' | Where-Object { -not [string]::IsNullOrWh
 if ($isUninstall) {
     Write-Host "[*] Performing uninstall cleanup for MemLLVM environment variables..." -ForegroundColor Yellow
     [Environment]::SetEnvironmentVariable('MEMLLVM_DIR', $null, 'User')
-    [Environment]::SetEnvironmentVariable('LLVMInstallDir', $null, 'User')
+
+    $trimmedLLVM = if ($oldLLVMDir) { $oldLLVMDir.TrimEnd('\') } else { '' }
+    $trimmedOldDir = if ($oldDir) { $oldDir.TrimEnd('\') } else { '' }
+    $isBundledLLVM = $trimmedLLVM -and (
+        $trimmedLLVM.StartsWith($currentDir, [StringComparison]::OrdinalIgnoreCase) -or
+        ($trimmedOldDir -and $trimmedLLVM.StartsWith($trimmedOldDir, [StringComparison]::OrdinalIgnoreCase)) -or
+        ($trimmedLLVM -match '\\MemLLVM(-SDK.*)?(\\|$)')
+    )
+    if ($isBundledLLVM) {
+        [Environment]::SetEnvironmentVariable('LLVMInstallDir', $null, 'User')
+        Write-Host ("[+] Removed LLVMInstallDir (" + $oldLLVMDir + ")") -ForegroundColor Green
+    } elseif ($trimmedLLVM) {
+        Write-Host ("[!] Preserved non-MemLLVM LLVMInstallDir: " + $oldLLVMDir) -ForegroundColor Gray
+    }
 
     $filteredPath = [System.Collections.Generic.List[string]]::new()
     foreach ($entry in $pathParts) {
         $p = $entry.TrimEnd('\')
-        $isOld = ($oldDir -and ($p.StartsWith($oldDir, [StringComparison]::OrdinalIgnoreCase)))
-        $isOldLLVM = ($oldLLVMDir -and ($p.StartsWith($oldLLVMDir, [StringComparison]::OrdinalIgnoreCase)))
+        $isOld = ($trimmedOldDir -and ($p.StartsWith($trimmedOldDir, [StringComparison]::OrdinalIgnoreCase)))
+        $isOldLLVM = ($isBundledLLVM -and ($p.StartsWith($trimmedLLVM, [StringComparison]::OrdinalIgnoreCase)))
         $isCurr = ($p.StartsWith($currentDir, [StringComparison]::OrdinalIgnoreCase))
         $isGenericMemLLVM = ($p -match '\\MemLLVM(-SDK.*)?\\(bin|Tools|toolchain\\bin)$')
         if (-not ($isOld -or $isOldLLVM -or $isCurr -or $isGenericMemLLVM)) {
@@ -44,13 +57,22 @@ if ($isUninstall) {
     }
     $newPathStr = $filteredPath -join ';'
     [Environment]::SetEnvironmentVariable('PATH', $newPathStr, 'User')
+    Write-Host "[+] Removed MEMLLVM_DIR and MemLLVM PATH entries from User Environment!" -ForegroundColor Green
 
-    Write-Host "[+] Successfully removed MEMLLVM_DIR, LLVMInstallDir, and PATH entries from User Environment!" -ForegroundColor Green
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $seedCacheDir = Join-Path $env:LOCALAPPDATA 'MemLLVM'
+        if (Test-Path $seedCacheDir) {
+            Remove-Item -Recurse -Force $seedCacheDir -ErrorAction SilentlyContinue
+            Write-Host ("[+] Removed MemLLVM session cache: " + $seedCacheDir) -ForegroundColor Yellow
+        }
+    }
+
     $vsInstaller = Join-Path $currentDir 'vs\install_vs_templates.ps1'
     if (Test-Path $vsInstaller) {
         & $vsInstaller -Uninstall
     }
     Write-Host "=======================================================================" -ForegroundColor Cyan
+    Write-Host "[+] Uninstall completed. Note: SDK files in $currentDir were kept." -ForegroundColor Green
     Write-Host ""
     if ([Environment]::UserInteractive) {
         Read-Host "Press Enter to exit..."
