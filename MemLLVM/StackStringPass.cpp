@@ -280,12 +280,13 @@ static Function *getOrCreateWipeHelper(Module &M) {
 
 PreservedAnalyses StackStringPass::run(Module &M, ModuleAnalysisManager &MAM) {
   const char *EnvVal = getenv("MEMLLVM_STRING_ENCRYPT");
-  int EncryptLevel = 1; // Default: smart
-  if (EnvVal) {
-    if (std::strcmp(EnvVal, "0") == 0) {
-      return PreservedAnalyses::all();
-    }
-    EncryptLevel = std::atoi(EnvVal);
+  int EncryptLevel = 0; // Default: off
+  if (!EnvVal || std::strcmp(EnvVal, "0") == 0) {
+    return PreservedAnalyses::all();
+  }
+  EncryptLevel = std::atoi(EnvVal);
+  if (EncryptLevel <= 0) {
+    return PreservedAnalyses::all();
   }
 
   // 1. Identify all eligible string globals

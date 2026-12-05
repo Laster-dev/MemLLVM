@@ -13,7 +13,7 @@
   </ItemGroup>
 
   <PropertyGroup>
-    <MemLLVMStringEncrypt Condition="'$(MemLLVMStringEncrypt)'==''">1</MemLLVMStringEncrypt>
+    <MemLLVMStringEncrypt Condition="'$(MemLLVMStringEncrypt)'==''">0</MemLLVMStringEncrypt>
     <MemLLVMNoPack Condition="'$(MemLLVMNoPack)'==''">false</MemLLVMNoPack>
     <MemLLVMVerbose Condition="'$(MemLLVMVerbose)'==''">false</MemLLVMVerbose>
 

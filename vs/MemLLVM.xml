@@ -19,10 +19,10 @@
                 DisplayName="字符串加密级别 (MEMLLVM_STRING_ENCRYPT)"
                 Description="控制 StackStringPass 对全局字符串常量的复合栈缓冲池 JIT 解密与物理抹零策略（修改 Pass 参数后建议执行“重新生成”）。"
                 Category="Pass"
-                Default="1">
-    <EnumValue Name="1" DisplayName="智能加密（跳过 &lt;=2 字节短常量）[默认]" />
+                Default="0">
+    <EnumValue Name="0" DisplayName="关闭字符串加密 [默认]" />
+    <EnumValue Name="1" DisplayName="智能加密（跳过 &lt;=2 字节短常量）" />
     <EnumValue Name="2" DisplayName="全量强制加密（含所有短常量）" />
-    <EnumValue Name="0" DisplayName="关闭字符串加密" />
   </EnumProperty>
 
   <StringProperty Name="MemLLVMHashSeed"
