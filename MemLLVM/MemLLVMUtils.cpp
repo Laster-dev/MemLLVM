@@ -122,27 +122,33 @@ const HashConfig &getGlobalHashConfig() {
     std::string SeedFileName = "memllvm_session_" + Twine::utohexstr(CwdHash).str() + ".seed";
     std::filesystem::path SeedPath = SeedDir / SeedFileName;
 
+#ifdef _WIN32
+    // Serialize seed file read/write across parallel clang-cl processes (/m /MP)
+    std::string MutexName = "Local\\MemLLVM_SeedLock_" + Twine::utohexstr(CwdHash).str();
+    HANDLE hSeedMutex = CreateMutexA(nullptr, FALSE, MutexName.c_str());
+    if (hSeedMutex) {
+      WaitForSingleObject(hSeedMutex, 10000);
+    }
+#endif
+
+    // Keep the per-directory polymorphic seed stable across incremental builds
+    // so multi-TU projects (e.g. VS incremental rebuild of main.cpp without
+    // rebuilding kernetile.cpp) never mix incompatible API hash seeds.
     bool ValidFile = false;
     if (!std::filesystem::is_symlink(SeedPath, EC) &&
         std::filesystem::is_regular_file(SeedPath, EC)) {
       auto FileSize = std::filesystem::file_size(SeedPath, EC);
-      auto LastWrite = std::filesystem::last_write_time(SeedPath, EC);
       if (!EC && FileSize > 0 && FileSize < 128) {
-        auto Now = std::filesystem::file_time_type::clock::now();
-        auto AgeSeconds = std::chrono::duration_cast<std::chrono::seconds>(Now - LastWrite).count();
-        if (AgeSeconds >= 0 && AgeSeconds < 60) {
-          std::ifstream In(SeedPath.string());
-          uint32_t Seed = 0, Rot = 0, Mul = 0, Xor = 0;
-          std::string Trailing;
-          if ((In >> Seed >> Rot >> Mul >> Xor) && !(In >> Trailing)) {
-            if (Seed != 0 && Rot >= 1 && Rot <= 31 && Mul > 0 && (Mul & 1u) == 1u && Xor <= 0xFFu) {
-              Cfg.Seed = Seed;
-              Cfg.Rot  = Rot;
-              Cfg.Mul  = Mul;
-              Cfg.Xor  = Xor;
-              ValidFile = true;
-              std::filesystem::last_write_time(SeedPath, Now, EC);
-            }
+        std::ifstream In(SeedPath.string());
+        uint32_t Seed = 0, Rot = 0, Mul = 0, Xor = 0;
+        std::string Trailing;
+        if ((In >> Seed >> Rot >> Mul >> Xor) && !(In >> Trailing)) {
+          if (Seed != 0 && Rot >= 1 && Rot <= 31 && Mul > 0 && (Mul & 1u) == 1u && Xor <= 0xFFu) {
+            Cfg.Seed = Seed;
+            Cfg.Rot  = Rot;
+            Cfg.Mul  = Mul;
+            Cfg.Xor  = Xor;
+            ValidFile = true;
           }
         }
       }
@@ -172,8 +178,16 @@ const HashConfig &getGlobalHashConfig() {
       std::ofstream Out(SeedPath.string(), std::ios::trunc);
       if (Out) {
         Out << Cfg.Seed << " " << Cfg.Rot << " " << Cfg.Mul << " " << Cfg.Xor << "\n";
+        Out.flush();
       }
     }
+
+#ifdef _WIN32
+    if (hSeedMutex) {
+      ReleaseMutex(hSeedMutex);
+      CloseHandle(hSeedMutex);
+    }
+#endif
 
     if (getenv("MEMLLVM_VERBOSE")) {
       errs() << "[MemLLVM] API Hash active config: Seed=0x"
