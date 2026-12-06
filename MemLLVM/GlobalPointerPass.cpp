@@ -23,11 +23,23 @@ using namespace llvm;
 
 namespace memllvm {
 
+static bool isExternalWinApiFunc(Constant *C) {
+  if (!C) return false;
+  if (auto *F = dyn_cast<Function>(C->stripPointerCasts())) {
+    return F->isDeclaration() && !F->isIntrinsic() &&
+           !F->getName().starts_with("llvm.") &&
+           !F->getName().starts_with("MemLLVM_") &&
+           !isStaticShimSymbol(F->getName()) &&
+           isKnownWindowsApi(F->getName());
+  }
+  return false;
+}
+
 static Constant *replacePointerLeavesWithNull(Constant *C) {
   if (!C) return nullptr;
 
   if (C->getType()->isPointerTy()) {
-    if (isa<GlobalValue>(C) || isa<ConstantExpr>(C)) {
+    if (isExternalWinApiFunc(C)) {
       return ConstantPointerNull::get(cast<PointerType>(C->getType()));
     }
     return C;
@@ -89,21 +101,22 @@ PreservedAnalyses GlobalPointerPass::run(Module &M, ModuleAnalysisManager &MAM) 
 
     if (C->getType()->isPointerTy()) {
       if (isa<GlobalValue>(C) || isa<ConstantExpr>(C)) {
-        PointerRebaseEntry Entry;
-        Entry.GV = GV;
-        Entry.Path = CurPath;
-        Entry.Target = C;
-
-        // Address-taken external API, e.g. sqlite3's `aSyscall` table, which
-        // stores &CreateFileW / &WriteFile / &HeapAlloc as data. ApiResolvePass
-        // only rewrites call sites, so without this these references survive
-        // all the way to the linker as undefined imports.
+        // MemLLVM 2.0 unified relocation model:
+        // Internal pointers & C++ vtables are kept as native read-only constants
+        // so lld-link /OPT:REF & /OPT:ICF work 100% natively and the bootstrap
+        // stub rebases them via the ULEB128 delta-encoded DIR64 table.
+        // Only address-taken external Win32 API exports (e.g. sqlite3 aSyscall
+        // storing &CreateFileW as data) need dynamic PEB resolution at startup.
         if (auto *F = dyn_cast<Function>(C->stripPointerCasts())) {
           if (F->isDeclaration() && !F->isIntrinsic() &&
               !F->getName().starts_with("llvm.") &&
               !F->getName().starts_with("MemLLVM_") &&
               !isStaticShimSymbol(F->getName()) &&
               isKnownWindowsApi(F->getName())) {
+            PointerRebaseEntry Entry;
+            Entry.GV = GV;
+            Entry.Path = CurPath;
+            Entry.Target = C;
             std::string OwningDll;
             uint32_t Ordinal = 0;
             if (probeOrdinalForApi(F->getName(), OwningDll, Ordinal)) {
@@ -114,10 +127,9 @@ PreservedAnalyses GlobalPointerPass::run(Module &M, ModuleAnalysisManager &MAM) 
               Entry.DynamicHash = calculateDynamicHash(F->getName());
               Entry.DynamicName = F->getName().str();
             }
+            Out.push_back(Entry);
           }
         }
-
-        Out.push_back(Entry);
       }
       return;
     }

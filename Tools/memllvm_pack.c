@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "memllvm_pack_lib.h"
 
 #pragma comment(lib, "bcrypt.lib")
 
@@ -355,6 +356,27 @@ static void walk_rsrc_dir(uint8_t *flat_buf, size_t flat_len,
     }
 }
 
+static int cmp_u32(const void *a, const void *b) {
+    uint32_t ua = *(const uint32_t *)a;
+    uint32_t ub = *(const uint32_t *)b;
+    return (ua < ub) ? -1 : (ua > ub ? 1 : 0);
+}
+
+static void encode_uleb128_relocs(const uint32_t *relocs, size_t count, ByteVec *out) {
+    out->len = 0;
+    uint32_t prev = 0;
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t delta = relocs[i] - prev;
+        prev = relocs[i];
+        do {
+            uint8_t byte = (uint8_t)(delta & 0x7Fu);
+            delta >>= 7;
+            if (delta != 0) byte |= 0x80u;
+            bv_push(out, byte);
+        } while (delta != 0);
+    }
+}
+
 static void build_stub(ByteVec *code, uint32_t stub_offset, uint64_t orig_base,
                        uint32_t entry_offset, uint32_t num_relocs,
                        uint32_t reloc_table_offset, const uint8_t orig5[5],
@@ -387,21 +409,42 @@ static void build_stub(ByteVec *code, uint32_t stub_offset, uint64_t orig_base,
     size_t jz_idx = code->len;
     bv_append(code, "\x74\x00", 2);
 
-    /* 4. Walk DIR64 relocation table */
+    /* 4. Walk ULEB128 delta-encoded DIR64 relocation table */
     if (num_relocs > 0) {
-        bv_append(code, "\x4C\x8D\x8A", 3);
+        bv_push(code, 0x57);                    /* push rdi */
+        bv_push(code, 0x56);                    /* push rsi */
+        bv_append(code, "\x4C\x8D\x8A", 3);     /* lea r9, [rdx + reloc_table_offset] */
         bv_u32(code, reloc_table_offset);
-        bv_append(code, "\x41\xBA", 2);
+        bv_append(code, "\x41\xBA", 2);         /* mov r10d, num_relocs */
         bv_u32(code, num_relocs);
+        bv_append(code, "\x45\x31\xDB", 3);     /* xor r11d, r11d (running offset = 0) */
 
-        size_t loop_start = code->len;
-        bv_append(code, "\x41\x8B\x01", 3);     /* mov eax, dword ptr [r9] */
-        bv_append(code, "\x4C\x01\x04\x02", 4); /* add qword ptr [rdx + rax], r8 */
-        bv_append(code, "\x49\x83\xC1\x04", 4); /* add r9, 4 */
+        size_t outer_start = code->len;
+        bv_append(code, "\x31\xC0", 2);         /* xor eax, eax (delta = 0) */
+        bv_append(code, "\x31\xC9", 2);         /* xor ecx, ecx (shift = 0) */
+
+        size_t uleb_start = code->len;
+        bv_append(code, "\x41\x0F\xB6\x31", 4); /* movzx esi, byte ptr [r9] */
+        bv_append(code, "\x49\xFF\xC1", 3);     /* inc r9 */
+        bv_append(code, "\x89\xF7", 2);         /* mov edi, esi */
+        bv_append(code, "\x83\xE7\x7F", 3);     /* and edi, 0x7F */
+        bv_append(code, "\xD3\xE7", 2);         /* shl edi, cl */
+        bv_append(code, "\x09\xF8", 2);         /* or eax, edi */
+        bv_append(code, "\x80\xC1\x07", 3);     /* add cl, 7 */
+        bv_append(code, "\x40\xF6\xC6\x80", 4); /* test sil, 0x80 */
+        int8_t uleb_disp = (int8_t)((intptr_t)uleb_start - (intptr_t)(code->len + 2));
+        bv_push(code, 0x75);                    /* jnz uleb_start */
+        bv_push(code, (uint8_t)uleb_disp);
+
+        bv_append(code, "\x41\x01\xC3", 3);     /* add r11d, eax */
+        bv_append(code, "\x4E\x01\x04\x1A", 4); /* add qword ptr [rdx + r11], r8 */
         bv_append(code, "\x41\xFF\xCA", 3);     /* dec r10d */
-        int8_t loop_disp = (int8_t)((intptr_t)loop_start - (intptr_t)(code->len + 2));
-        bv_push(code, 0x75);
-        bv_push(code, (uint8_t)loop_disp);
+        int8_t outer_disp = (int8_t)((intptr_t)outer_start - (intptr_t)(code->len + 2));
+        bv_push(code, 0x75);                    /* jnz outer_start */
+        bv_push(code, (uint8_t)outer_disp);
+
+        bv_push(code, 0x5E);                    /* pop rsi */
+        bv_push(code, 0x5F);                    /* pop rdi */
     }
 
     size_t skip_target = code->len;
@@ -475,26 +518,13 @@ static int ends_with_ci(const char *s, const char *suffix) {
     return _stricmp(s + sl - su, suffix) == 0;
 }
 
-int main(int argc, char **argv) {
-    if (argc != 3) {
-        printf("usage: memllvm_pack <input.exe> <output.bin>\n");
-        return 2;
-    }
-
-    const char *in_path = argv[1];
-    const char *out_path = argv[2];
-    if (ends_with_ci(in_path, ".bin") && ends_with_ci(out_path, ".exe")) {
-        in_path = argv[2];
-        out_path = argv[1];
-    }
-
-    size_t pe_size = 0;
-    uint8_t *pe_data = read_entire_file(in_path, &pe_size);
-    if (!pe_data) return 1;
+int memllvm_pack_pe_buffer(const uint8_t *pe_data, size_t pe_size,
+                           const char *out_path, const char *display_name) {
+    const char *in_path = display_name ? display_name : "<memory>";
+    if (!pe_data || pe_size == 0 || !out_path) return 1;
 
     PeInfo pe;
     if (!parse_pe(pe_data, pe_size, &pe)) {
-        free(pe_data);
         return 1;
     }
 
@@ -532,7 +562,6 @@ int main(int argc, char **argv) {
     if (packed_count == 0) {
         fprintf(stderr, "[-] no loadable sections found in %s\n", in_path);
         free(pe.sections);
-        free(pe_data);
         return 1;
     }
 
@@ -540,7 +569,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[-] entry point RVA 0x%X is below packed base 0x%X\n",
                 pe.entry_rva, base_rva);
         free(pe.sections);
-        free(pe_data);
         return 1;
     }
 
@@ -558,7 +586,6 @@ int main(int argc, char **argv) {
     uint8_t *flat_buf = (uint8_t *)calloc(total_size ? total_size : 1, 1);
     if (!flat_buf) {
         free(pe.sections);
-        free(pe_data);
         return 1;
     }
 
@@ -646,7 +673,6 @@ int main(int argc, char **argv) {
             free(relocs);
             free(flat_buf);
             free(pe.sections);
-            free(pe_data);
             return 1;
         }
         fwrite(flat_buf, 1, total_size, out);
@@ -659,7 +685,6 @@ int main(int argc, char **argv) {
         free(relocs);
         free(flat_buf);
         free(pe.sections);
-        free(pe_data);
         return 0;
     }
 
@@ -668,12 +693,24 @@ int main(int argc, char **argv) {
         free(relocs);
         free(flat_buf);
         free(pe.sections);
-        free(pe_data);
         return 1;
     }
 
     uint8_t orig5[5];
     memcpy(orig5, flat_buf, 5);
+
+    ByteVec packed_relocs = {0};
+    if (num_relocs > 0) {
+        qsort(relocs, num_relocs, sizeof(uint32_t), cmp_u32);
+        size_t uniq = 0;
+        for (size_t i = 0; i < num_relocs; ++i) {
+            if (uniq == 0 || relocs[i] != relocs[uniq - 1]) {
+                relocs[uniq++] = relocs[i];
+            }
+        }
+        num_relocs = uniq;
+        encode_uleb128_relocs(relocs, num_relocs, &packed_relocs);
+    }
 
     uint32_t stub_offset = (total_size + 15u) & ~15u;
     uint32_t pad_len = stub_offset - total_size;
@@ -696,29 +733,57 @@ int main(int argc, char **argv) {
     FILE *out = fopen(out_path, "wb");
     if (!out) {
         fprintf(stderr, "[-] cannot open output file: %s\n", out_path);
+        free(packed_relocs.data);
         free(stub.data);
         free(relocs);
         free(flat_buf);
         free(pe.sections);
-        free(pe_data);
         return 1;
     }
 
     fwrite(flat_buf, 1, total_size, out);
     for (uint32_t i = 0; i < pad_len; ++i) fputc(0, out);
     fwrite(stub.data, 1, stub.len, out);
-    if (num_relocs > 0) fwrite(relocs, sizeof(uint32_t), num_relocs, out);
+    if (packed_relocs.len > 0) fwrite(packed_relocs.data, 1, packed_relocs.len, out);
     fclose(out);
 
-    size_t final_size = (size_t)stub_offset + stub.len + num_relocs * 4;
-    printf("[+] Stub at 0x%X, reloc table at 0x%X\n", stub_offset, reloc_table_offset);
+    size_t final_size = (size_t)stub_offset + stub.len + packed_relocs.len;
+    printf("[+] Stub at 0x%X, ULEB128 reloc table at 0x%X (%zu bytes for %zu relocs)\n",
+           stub_offset, reloc_table_offset, packed_relocs.len, num_relocs);
     printf("[+] Wrote %s (%zu bytes, %.2f KB)\n",
            out_path, final_size, (double)final_size / 1024.0);
 
+    free(packed_relocs.data);
     free(stub.data);
     free(relocs);
     free(flat_buf);
     free(pe.sections);
-    free(pe_data);
     return 0;
 }
+
+int memllvm_pack_pe_file(const char *in_path, const char *out_path) {
+    size_t pe_size = 0;
+    uint8_t *pe_data = read_entire_file(in_path, &pe_size);
+    if (!pe_data) return 1;
+    int rc = memllvm_pack_pe_buffer(pe_data, pe_size, out_path, in_path);
+    free(pe_data);
+    return rc;
+}
+
+#ifndef MEMLLVM_PACK_AS_LIB
+int main(int argc, char **argv) {
+    if (argc != 3) {
+        printf("usage: memllvm_pack <input.exe> <output.bin>\n");
+        return 2;
+    }
+
+    const char *in_path = argv[1];
+    const char *out_path = argv[2];
+    if (ends_with_ci(in_path, ".bin") && ends_with_ci(out_path, ".exe")) {
+        in_path = argv[2];
+        out_path = argv[1];
+    }
+
+    return memllvm_pack_pe_file(in_path, out_path);
+}
+#endif

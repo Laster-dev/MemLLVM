@@ -58,6 +58,8 @@ public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &MAM);
 };
 
+void runFullPipeline(llvm::Module &M);
+
 } // namespace memllvm
 
 extern "C" {

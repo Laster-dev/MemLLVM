@@ -1,4 +1,5 @@
 #include "MemLLVM.h"
+#include "llvm/IR/PassManager.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Plugins/PassPlugin.h"
@@ -17,6 +18,27 @@ static void runPipeline(ModulePassManager &MPM) {
   MPM.addPass(memllvm::ApiResolvePass());
 }
 
+namespace memllvm {
+void runFullPipeline(Module &M) {
+  LoopAnalysisManager LAM;
+  FunctionAnalysisManager FAM;
+  CGSCCAnalysisManager CGAM;
+  ModuleAnalysisManager MAM;
+
+  PassBuilder PB;
+  PB.registerModuleAnalyses(MAM);
+  PB.registerCGSCCAnalyses(CGAM);
+  PB.registerFunctionAnalyses(FAM);
+  PB.registerLoopAnalyses(LAM);
+  PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+
+  ModulePassManager MPM;
+  runPipeline(MPM);
+  MPM.run(M, MAM);
+}
+} // namespace memllvm
+
+#ifndef MEMLLVM_STATIC_LINK
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
   return {
     LLVM_PLUGIN_API_VERSION,
@@ -36,8 +58,12 @@ extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
 
       PB.registerOptimizerLastEPCallback(
         [](ModulePassManager &MPM, OptimizationLevel Level, ThinOrFullLTOPhase Phase) {
+          if (Phase == ThinOrFullLTOPhase::ThinLTOPreLink) {
+            return; // Defer MemLLVM passes to ThinLTO PostLink
+          }
           runPipeline(MPM);
         });
     }
   };
 }
+#endif
