@@ -208,8 +208,18 @@ PreservedAnalyses StlStubPass::run(Module &M, ModuleAnalysisManager &MAM) {
   // =========================================================================
 
   // =========================================================================
-  // 3. Native Emulated TLS: Lower llvm.threadlocal.address to MemLLVM_GetThreadLocalAddress
+  // 3. Native Emulated TLS: Lower ALL thread_local accesses (both
+  //    llvm.threadlocal.address intrinsics AND direct/ConstantExpr uses such
+  //    as dynamic thread_local constructors and $TSS guards) to
+  //    MemLLVM_GetThreadLocalAddress.
   // =========================================================================
+  SmallVector<GlobalVariable *, 16> ThreadLocalGVs;
+  for (GlobalVariable &GV : M.globals()) {
+    if (GV.isThreadLocal()) {
+      ThreadLocalGVs.push_back(&GV);
+    }
+  }
+
   SmallVector<Function *, 4> TlsIntrinsicFns;
   for (Function &F : M) {
     if (F.getName().starts_with("llvm.threadlocal.address")) {
@@ -217,13 +227,56 @@ PreservedAnalyses StlStubPass::run(Module &M, ModuleAnalysisManager &MAM) {
     }
   }
 
-  if (!TlsIntrinsicFns.empty()) {
+  if (!TlsIntrinsicFns.empty() || !ThreadLocalGVs.empty()) {
     Type *PtrTy = PointerType::getUnqual(Ctx);
     Type *Int64Ty = Type::getInt64Ty(Ctx);
     FunctionCallee GetTlsCallee = M.getOrInsertFunction(
         "MemLLVM_GetThreadLocalAddress",
         FunctionType::get(PtrTy, {PtrTy, Int64Ty, PtrTy}, false));
 
+    struct TlsDesc {
+      GlobalVariable *IndexGV;
+      uint64_t AllocSize;
+      GlobalVariable *TemplGV;
+    };
+
+    auto getOrCreateTlsDesc = [&](GlobalVariable *GV) -> TlsDesc {
+      Type *ValTy = GV->getValueType();
+      uint64_t AllocSize = M.getDataLayout().getTypeAllocSize(ValTy);
+      if (AllocSize == 0) AllocSize = 1;
+
+      std::string IndexName = (GV->getName() + ".tl_index").str();
+      GlobalVariable *IndexGV = M.getGlobalVariable(IndexName, /*AllowInternal=*/true);
+      if (!IndexGV) {
+        IndexGV = new GlobalVariable(
+            M, Int32Ty, false, GlobalValue::InternalLinkage,
+            ConstantInt::get(Int32Ty, 0), IndexName);
+      }
+
+      std::string TemplName = (GV->getName() + ".tl_templ").str();
+      GlobalVariable *TemplGV = M.getGlobalVariable(TemplName, /*AllowInternal=*/true);
+      if (!TemplGV) {
+        Constant *Init = GV->hasInitializer() ? GV->getInitializer() : Constant::getNullValue(ValTy);
+        TemplGV = new GlobalVariable(
+            M, ValTy, true, GlobalValue::InternalLinkage,
+            Init, TemplName);
+      }
+
+      return {IndexGV, AllocSize, TemplGV};
+    };
+
+    auto emitGetTlsCall = [&](Instruction *InsertBefore, GlobalVariable *GV) -> Value * {
+      TlsDesc Desc = getOrCreateTlsDesc(GV);
+      IRBuilder<> B(InsertBefore);
+      if (InsertBefore->getDebugLoc()) {
+        B.SetCurrentDebugLocation(InsertBefore->getDebugLoc());
+      } else if (InsertBefore->getFunction() && InsertBefore->getFunction()->getSubprogram()) {
+        B.SetCurrentDebugLocation(DILocation::get(Ctx, 0, 0, InsertBefore->getFunction()->getSubprogram()));
+      }
+      return B.CreateCall(GetTlsCallee, {Desc.IndexGV, ConstantInt::get(Int64Ty, Desc.AllocSize), Desc.TemplGV});
+    };
+
+    // 3a. Lower llvm.threadlocal.address(@GV) intrinsic calls
     for (Function *TlsFn : TlsIntrinsicFns) {
       SmallVector<CallInst *, 16> TlsCalls;
       for (User *U : TlsFn->users()) {
@@ -237,36 +290,7 @@ PreservedAnalyses StlStubPass::run(Module &M, ModuleAnalysisManager &MAM) {
         auto *GV = dyn_cast<GlobalVariable>(Arg->stripPointerCasts());
         if (!GV) continue;
 
-        Type *ValTy = GV->getValueType();
-        uint64_t AllocSize = M.getDataLayout().getTypeAllocSize(ValTy);
-
-        // 1. Get or create index GV
-        std::string IndexName = (GV->getName() + ".tl_index").str();
-        GlobalVariable *IndexGV = M.getGlobalVariable(IndexName);
-        if (!IndexGV) {
-          IndexGV = new GlobalVariable(
-              M, Int32Ty, false, GlobalValue::InternalLinkage,
-              ConstantInt::get(Int32Ty, 0), IndexName);
-        }
-
-        // 2. Get or create template GV
-        std::string TemplName = (GV->getName() + ".tl_templ").str();
-        GlobalVariable *TemplGV = M.getGlobalVariable(TemplName);
-        if (!TemplGV) {
-          Constant *Init = GV->hasInitializer() ? GV->getInitializer() : Constant::getNullValue(ValTy);
-          TemplGV = new GlobalVariable(
-              M, ValTy, true, GlobalValue::InternalLinkage,
-              Init, TemplName);
-        }
-
-        // 3. Replace CI with MemLLVM_GetThreadLocalAddress(IndexGV, AllocSize, TemplGV)
-        IRBuilder<> B(CI);
-        if (CI->getDebugLoc()) {
-          B.SetCurrentDebugLocation(CI->getDebugLoc());
-        } else if (CI->getFunction() && CI->getFunction()->getSubprogram()) {
-          B.SetCurrentDebugLocation(DILocation::get(M.getContext(), 0, 0, CI->getFunction()->getSubprogram()));
-        }
-        Value *Res = B.CreateCall(GetTlsCallee, {IndexGV, ConstantInt::get(Int64Ty, AllocSize), TemplGV});
+        Value *Res = emitGetTlsCall(CI, GV);
         CI->replaceAllUsesWith(Res);
         CI->eraseFromParent();
         Changed = true;
@@ -274,11 +298,84 @@ PreservedAnalyses StlStubPass::run(Module &M, ModuleAnalysisManager &MAM) {
       }
     }
 
-    // Clear thread_local attribute on all globals so backend doesn't emit TLS sections or emutls
-    for (GlobalVariable &GV : M.globals()) {
-      if (GV.isThreadLocal()) {
-        GV.setThreadLocal(false);
+    // 3b. Lower any remaining direct Instruction / ConstantExpr uses of thread_local GVs
+    //     (e.g. dynamic thread_local constructors, $TSS guards, GEP ConstantExprs into TLS structs)
+    for (GlobalVariable *GV : ThreadLocalGVs) {
+      // First expand any ConstantExpr (including nested ones) using GV into Instructions at their use sites
+      bool ExpandedAny = true;
+      while (ExpandedAny) {
+        ExpandedAny = false;
+        SmallVector<ConstantExpr *, 16> Stack;
+        SmallVector<ConstantExpr *, 16> Discovered;
+        for (User *U : GV->users()) {
+          if (auto *CE = dyn_cast<ConstantExpr>(U)) {
+            Stack.push_back(CE);
+          }
+        }
+        while (!Stack.empty()) {
+          ConstantExpr *CE = Stack.pop_back_val();
+          Discovered.push_back(CE);
+          for (User *U : CE->users()) {
+            if (auto *NestedCE = dyn_cast<ConstantExpr>(U)) {
+              Stack.push_back(NestedCE);
+            }
+          }
+        }
+        for (auto It = Discovered.rbegin(); It != Discovered.rend(); ++It) {
+          ConstantExpr *CE = *It;
+          SmallVector<User *, 8> CEUsers(CE->user_begin(), CE->user_end());
+          for (User *U : CEUsers) {
+            if (auto *I = dyn_cast<Instruction>(U)) {
+              if (auto *PN = dyn_cast<PHINode>(I)) {
+                for (unsigned idx = 0; idx < PN->getNumIncomingValues(); ++idx) {
+                  if (PN->getIncomingValue(idx) == CE) {
+                    Instruction *Expanded = CE->getAsInstruction();
+                    Expanded->insertBefore(PN->getIncomingBlock(idx)->getTerminator()->getIterator());
+                    if (I->getDebugLoc()) Expanded->setDebugLoc(I->getDebugLoc());
+                    PN->setIncomingValue(idx, Expanded);
+                    ExpandedAny = true;
+                  }
+                }
+              } else {
+                Instruction *Expanded = CE->getAsInstruction();
+                Expanded->insertBefore(I->getIterator());
+                if (I->getDebugLoc()) Expanded->setDebugLoc(I->getDebugLoc());
+                I->replaceUsesOfWith(CE, Expanded);
+                ExpandedAny = true;
+              }
+            }
+          }
+        }
       }
+
+      // Now replace every Instruction use of GV directly with MemLLVM_GetThreadLocalAddress
+      SmallVector<Instruction *, 16> InstUsers;
+      for (User *U : GV->users()) {
+        if (auto *I = dyn_cast<Instruction>(U)) {
+          InstUsers.push_back(I);
+        }
+      }
+      for (Instruction *I : InstUsers) {
+        if (auto *PN = dyn_cast<PHINode>(I)) {
+          for (unsigned idx = 0; idx < PN->getNumIncomingValues(); ++idx) {
+            if (PN->getIncomingValue(idx) == GV) {
+              Value *Res = emitGetTlsCall(PN->getIncomingBlock(idx)->getTerminator(), GV);
+              PN->setIncomingValue(idx, Res);
+            }
+          }
+        } else {
+          Value *Res = emitGetTlsCall(I, GV);
+          I->replaceUsesOfWith(GV, Res);
+        }
+        Changed = true;
+      }
+
+      if (!InstUsers.empty()) {
+        errs() << "[MemLLVM] StlStubPass: Lowered " << InstUsers.size()
+               << " direct thread_local use(s) for @" << GV->getName() << "\n";
+      }
+
+      GV->setThreadLocal(false);
     }
   }
 
