@@ -15,6 +15,12 @@
     <DataSource Persistence="ProjectFile" Label="" HasConfigurationCondition="true" />
   </Rule.DataSource>
 
+  <BoolProperty Name="MemLLVMUseLTO"
+                DisplayName="启用 MemLLVM 2.0 ThinLTO 管线 (memllvm-ld)"
+                Description="开启后前端不挂载插件（标准 clang-cl -flto=thin），由 memllvm-ld.exe 在链接期统一执行全程序 ThinLTO 裁剪、增量缓存编译与零 .exe 直出 .bin；设为“否”则回退至 v1.x 单 TU 插件模式。"
+                Category="Pass"
+                Default="true" />
+
   <EnumProperty Name="MemLLVMStringEncrypt"
                 DisplayName="字符串加密级别 (MEMLLVM_STRING_ENCRYPT)"
                 Description="控制 StackStringPass 对全局字符串常量的复合栈缓冲池 JIT 解密与物理抹零策略（修改 Pass 参数后建议执行“重新生成”）。"
@@ -38,9 +44,21 @@
 
   <BoolProperty Name="MemLLVMNoPack"
                 DisplayName="禁用 .bin 扁平镜像自动打包"
-                Description="设为“是”时仅编译链接 PE 可执行文件，不在链接后调用 memllvm_pack.exe 提取位置无关 .bin 镜像。"
+                Description="设为“是”时仅编译链接 PE 可执行文件，不提取位置无关 .bin 镜像。"
                 Category="Packing"
                 Default="false" />
+
+  <BoolProperty Name="MemLLVMKeepPE"
+                DisplayName="保留中间 PE 可执行文件 (/memllvm-keep-pe)"
+                Description="仅在 MemLLVM 2.0 模式下生效。默认内存闭环零 .exe 落盘；设为“是”时同时保留中间 .exe 便于 dumpbin 或反汇编调试。"
+                Category="Packing"
+                Default="false" />
+
+  <StringProperty Name="MemLLVMLtoCacheDir"
+                  DisplayName="ThinLTO 增量缓存目录"
+                  Description="指定 memllvm-ld.exe 的内容哈希增量缓存目录（默认为 $(IntDir)memllvm_lto_cache）。"
+                  Category="Packing"
+                  Subtype="folder" />
 
   <StringProperty Name="MemLLVMFlatBinPath"
                   DisplayName="扁平镜像输出路径 (.bin)"
@@ -57,6 +75,12 @@
   <StringProperty Name="MemLLVMLtlLib"
                   DisplayName="LTL 运行时库 (ltl.lib)"
                   Description="覆盖链接时使用的 LTL 独立静态运行时库路径。"
+                  Category="Toolchain"
+                  Subtype="file" />
+
+  <StringProperty Name="MemLLVMLdExe"
+                  DisplayName="统一链接驱动路径 (memllvm-ld.exe)"
+                  Description="覆盖 MemLLVM 2.0 使用的 memllvm-ld.exe 路径（默认 $(MemLLVMDir)Tools\memllvm-ld.exe）。"
                   Category="Toolchain"
                   Subtype="file" />
 

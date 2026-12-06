@@ -21,7 +21,7 @@
 
 ## 🌟 项目简介
 
-**MemLLVM** 是一个基于 **LLVM New Pass Manager** 架构的编译器扩展插件与自举运行时（`ltl.lib`），专为 Windows `clang-cl` 工具链打造。它不在宿主中套壳或模拟操作系统，而是在 **LLVM IR 编译阶段** 彻底剥离对 PE 加载器（IAT、`.reloc`、OS TLS 槽位、节区对齐）的依赖，直接输出**单段连续、自重定位的纯扁平机器码镜像（`.bin`）**：
+**MemLLVM 2.0** 是一个基于 **LLVM ThinLTO + 嵌入式 `lld-link` 统一驱动（`memllvm-ld.exe`）** 与自举运行时（`ltl.lib`）的编译器工具链，专为 Windows `clang-cl` 打造。它不在宿主中套壳或模拟操作系统，而是在 **LLVM IR 链接期** 彻底剥离对 PE 加载器（IAT、`.reloc`、OS TLS 槽位、节区对齐）的依赖，以 **零 `.exe` 落盘** 内存闭环直接输出**单段连续、自重定位的纯扁平机器码镜像（`.bin`）**：
 
 ```cpp
 typedef void (*ShellcodeEntry)();
@@ -30,59 +30,57 @@ typedef void (*ShellcodeEntry)();
 
 ---
 
-## 🏗️ 编译管线架构
+## 🏗️ 编译管线架构（MemLLVM 2.0）
 
 ```mermaid
 flowchart TD
-    Src["现代 C / C++20 源码"] --> Front["Clang-cl 前端与 LLVM IR 优化引擎"]
-    Front --> Passes
+    Src["现代 C / C++20 源码"] --> Front["标准 clang-cl -flto=thin（零前端插件，并行输出 Bitcode）"]
+    Front --> LD
 
-    subgraph Passes["MemLLVM 8 阶段 IR Pass 插件"]
+    subgraph LD["memllvm-ld.exe 统一链接与打包驱动（单进程内存闭环，零 .exe 落盘）"]
         direction TB
-        P1["1. AutoMemoryPass — 合成无依赖堆分配器"] --> P2["2. StlStubPass — 消除 TLS 与异常崩溃陷阱"]
-        P2 --> P3["3. GlobalLifecyclePass — 织入全局构造与析构链"]
-        P3 --> P4["4. GlobalSectionPass — 合并代码与只读节区"]
-        P4 --> P5["5. GlobalPointerPass — 动态虚表与全局指针重定位"]
-        P5 --> P6["6. AutoLoadLibraryPass — 自动探测并注入子系统 DLL"]
-        P6 --> P7["7. StackStringPass — 复合栈缓冲池 JIT 解密与物理抹零"]
-        P7 --> P8["8. ApiResolvePass — 抹除 IAT 与会话多态 PEB 动态解析"]
+        L1["1. 全程序 ThinLTO 索引、死函数裁剪与跨 TU 内联"] --> L2["2. 内容哈希增量缓存（FNV-1a，仅重编改动模块）"]
+        L2 --> L3["3. 内嵌 MemLLVM 8 阶段 IR Pass（动态 API 懒加载缓存、栈池加密、TLS/异常改写）"]
+        L3 --> L4["4. 内嵌 lld-link COFF 链接（内存缓冲输出，保留 /OPT:REF & /OPT:ICF）"]
+        L4 --> L5["5. 内嵌打包器（ULEB128 差分重定位表 + 引导桩 + .rsrc 叶子加密）"]
     end
 
-    Passes --> Link["COFF 目标文件 + LTL 独立运行时 (ltl.lib / /MT)"]
-    Link --> Pack["原生扁平打包器 (memllvm_pack.exe) + 自重定位引导桩 + .rsrc 叶子加密"]
-    Pack --> Out(["纯内存自重定位扁平二进制镜像 (.bin)"])
+    LD --> Out(["纯内存自重定位扁平二进制镜像 (.bin)"])
 ```
+
+> **向后兼容**：仍完整保留 v1.x 单 TU 插件模式（`clang-cl -fpass-plugin=MemLLVM.dll` + `lld-link` + `memllvm_pack.exe`），可在 Visual Studio 属性页一键切换。
 
 ---
 
 ## 🚀 快速上手
 
 <details open>
-<summary><b>路线 A：命令行极速上手（推荐）</b></summary>
+<summary><b>路线 A：命令行极速上手（MemLLVM 2.0 推荐）</b></summary>
 
 ```bat
-:: 1. 编译源码为 COFF 目标文件（挂载 MemLLVM IR Pass 插件；需传 /MT 以匹配 ltl.lib）
-clang-cl /c /O2 /MT /GS- /GR- /clang:-fpass-plugin="%MEMLLVM_DIR%\bin\MemLLVM.dll" ^
+:: 1. 使用标准 clang-cl 输出 ThinLTO Bitcode（无需挂载前端插件，无 ABI 冲突风险）
+clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
   /clang:-fno-jump-tables /clang:-fno-builtin ^
   /I"%MEMLLVM_DIR%\include" /I"%MEMLLVM_DIR%\ltl\include" ^
   main.cpp /Fo:main.obj
 
-:: 2. 平坦段链接（脱离所有默认 CRT 库，链接 /MT 构建的 ltl 独立运行时）
-lld-link /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF /ALIGN:512 /MERGE:.rdata=.text ^
+:: 2. 由 memllvm-ld.exe 一步完成 ThinLTO 增量编译、IR Pass、COFF 链接与零 .exe 直出 .bin
+"%MEMLLVM_DIR%\Tools\memllvm-ld.exe" /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF ^
+  /ALIGN:16 /FILEALIGN:16 /MERGE:.rdata=.text ^
   /LIBPATH:"%MEMLLVM_DIR%\lib" /LIBPATH:"%MEMLLVM_DIR%\ltl" ^
-  main.obj ltl.lib kernel32.lib user32.lib /OUT:main.exe
+  /memllvm-out:main.bin /memllvm-lto-cache:.lto_cache ^
+  main.obj ltl.lib kernel32.lib user32.lib
 
-:: 3. 提取自重定位纯内存扁平二进制镜像 (.bin) —— 原生工具，无需 Python
-"%MEMLLVM_DIR%\Tools\memllvm_pack.exe" main.exe main.bin
-
-:: 4. 使用自带加载器运行验证
+:: 3. 使用自带加载器运行验证
 "%MEMLLVM_DIR%\Tools\scloader_cli.exe" main.bin
 ```
+
+> 调试时如需同时保留中间 PE 文件用于 `dumpbin` / 反汇编，追加 `/memllvm-keep-pe` 即可；如需关闭字符串加密以追求极致体积（如极简 Win32 弹窗低至 **572 字节**），追加 `/memllvm-string-encrypt:0`。
 
 </details>
 
 <details>
-<summary><b>路线 B：Visual Studio 一键项目模板与环境配置（推荐 IDE 方式）</b></summary>
+<summary><b>路线 B：Visual Studio 一键项目模板与可视化属性页（推荐 IDE 方式）</b></summary>
 
 1. 从 [GitHub Releases](https://github.com/Laster-dev/MemLLVM/releases) 下载并解压 `MemLLVM-SDK-windows-x64.zip`（如 `C:\MemLLVM`）。
 2. 在 Visual Studio Installer 中勾选 **适用于 Windows 的 C++ Clang 编译器** 与 **LLVM 工具集 MSBuild 支持**。
@@ -90,19 +88,18 @@ lld-link /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF /ALIGN:512 /MERGE:.rdata=.t
 4. 打开 Visual Studio -> **创建新项目** -> 搜索 **MemLLVM**，即可直接创建：
    * **MemLLVM Flat Binary (Console C++20)**（控制台模板）
    * **MemLLVM Flat Binary (Win32 GUI)**（桌面窗口模板）
-5. 新建后直接编译或按 **F5 / Ctrl+F5** 即可生成并运行 `.bin`！模板已通过 [`vs/MemLLVM.props`](vs/MemLLVM.props) 与 [`vs/MemLLVM.targets`](vs/MemLLVM.targets) 自动托管对齐工具链、`/MT`、`ltl.lib`、`MemLLVM.dll` 插件、`memllvm_pack.exe` 打包与调试启动器。
+5. 新建后直接编译或按 **F5 / Ctrl+F5** 即可生成并运行 `.bin`！右键项目 -> **属性 -> 配置属性 -> MemLLVM** 即可通过可视化属性页（[`vs/MemLLVM.xml`](vs/MemLLVM.xml)）自由配置所有 MemLLVM 2.0 选项：
+   * **启用 MemLLVM 2.0 ThinLTO 管线 (`MemLLVMUseLTO`)**：默认开启，使用 `memllvm-ld.exe` 零插件直出 `.bin`；关闭则回退 v1.x 插件模式
+   * **字符串加密级别 (`MemLLVMStringEncrypt`)**：关闭 / 智能加密 / 全量强制加密
+   * **API 多态哈希种子 (`MemLLVMHashSeed`)** 与 **详细编译日志 (`MemLLVMVerbose`)**
+   * **保留中间 PE 可执行文件 (`MemLLVMKeepPE`)** 与 **禁用 `.bin` 自动打包 (`MemLLVMNoPack`)**
+   * **ThinLTO 增量缓存目录 (`MemLLVMLtoCacheDir`)**、**扁平镜像输出路径 (`MemLLVMFlatBinPath`)** 与自定义工具链路径（`MemLLVMLdExe` 等）
 
 <details>
 <summary>手动配置现有 `.vcxproj` 属性清单（备选）</summary>
 
-* **常规 -> 平台工具集**：`LLVM (clang-cl)`
-* **C/C++ -> 附加包含目录**：`$(MEMLLVM_DIR)\include;$(MEMLLVM_DIR)\ltl\include;%(AdditionalIncludeDirectories)`
-* **C/C++ -> 代码生成**：运行库 **多线程 (`/MT`)**，C++ 异常 `是 (/EHsc)`，安全检查 `禁用 (/GS-)`
-* **C/C++ -> 命令行 -> 其他选项**：`/clang:-fpass-plugin="$(MEMLLVM_DIR)\bin\MemLLVM.dll" /clang:-fno-jump-tables /clang:-fno-builtin`
-* **链接器 -> 附加库目录**：`$(MEMLLVM_DIR)\lib;$(MEMLLVM_DIR)\ltl;%(AdditionalLibraryDirectories)`
-* **链接器 -> 输入**：忽略所有默认库 `是 (/NODEFAULTLIB)`，附加依赖项 `ltl.lib;kernel32.lib;user32.lib;`
-* **链接器 -> 高级 -> 入口点**：`main`
-* **生成后事件**：`"$(MEMLLVM_DIR)\Tools\memllvm_pack.exe" "$(TargetPath)" "$(TargetDir)$(TargetName).bin"`
+* 在 `.vcxproj` 中直接导入 `$(MEMLLVM_DIR)\vs\MemLLVM.props`（`Microsoft.Cpp.props` 之前）与 `$(MEMLLVM_DIR)\vs\MemLLVM.targets`（`Microsoft.Cpp.targets` 之后），即可自动获得全部 MemLLVM 2.0 管线与可视化属性页支持。
+* 或手动配置 v1.x 模式：平台工具集 `LLVM (clang-cl)`、运行库 `/MT`、附加选项 `/clang:-fpass-plugin="$(MEMLLVM_DIR)\bin\MemLLVM.dll" /clang:-fno-jump-tables /clang:-fno-builtin`、链接器 `/NODEFAULTLIB` + `ltl.lib`、生成后事件调用 `memllvm_pack.exe`。
 
 </details>
 
@@ -130,14 +127,15 @@ lld-link /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF /ALIGN:512 /MERGE:.rdata=.t
 | 维度 | 支持能力与原理 |
 | :--- | :--- |
 | **现代 C++20/23 核心** | 模板、概念、Lambda、`constexpr`、多层虚继承与虚表、Meyers 线程安全局部静态变量（改写为无 TLS 原子 CAS）、C++20 协程（`co_await` / `co_return`）。 |
-| **会话多态 API 动态哈希** | 按编译会话派生 4 参数动态哈希（`Seed`、`ROT`、`MUL`、`XOR`），`ltl.lib` 通过 `MemLLVM_GetApiAddressByName` 与工程种子解耦。 |
+| **会话多态 API 动态哈希与懒缓存** | 按编译会话派生 4 参数动态哈希（`Seed`、`ROT`、`MUL`、`XOR`），`ApiResolvePass` 为高频 API 自动生成 8 字节 `.bss` 懒加载缓存桩（热路径仅 3 条指令，无需重复遍历 PEB），极简入口单次调用则保持零膨胀直调。 |
+| **ULEB128 差分重定位表** | 内部指针与 C++ 虚表保持只读常量（完整享受 `/OPT:REF` 与 `/OPT:ICF` 裁剪），由引导桩通过紧凑 ULEB128 差分编码在入口一次性重定位，彻底省去海量逐项重定位代码。 |
 | **字符串复合栈池加密** | `StackStringPass` 将函数常量打包为 `@func.str_pool` 密文并抹除原明文全局变量；入口处 `__memllvm_jit_decrypt`，退出前 `__memllvm_jit_wipe` 物理抹零。 |
 | **原生 `.rsrc` 资源与叶子加密** | 保留 3 级资源目录树同时对叶子独立随机 Key 加密；`crt_resources.cpp` 按需解密并创建 GDI/内核句柄后立即 `SecureZeroMemory`。 |
 | **无名序数（`[NONAME]`）导出** | 内置 Windows 10/11 SDK 80 个系统 DLL 共 2,729 项序数二分索引，支持带环路检测的多级转导链（`DLL.#ord` / `DLL.func`）。 |
 | **C++ 异常与栈展开** | 保留 `.pdata` 并通过 `RtlAddFunctionTable` 动态注册，完整支持 `try`/`catch`/`throw`/rethrow 与 RAII 逆序析构。 |
 | **并发与并行算法** | `std::thread`、`std::jthread`、`std::mutex`、`std::condition_variable`、`std::shared_mutex`、`std::async`/`future`、`<semaphore>`、`<latch>`、`<barrier>`、`std::atomic::wait`、`std::execution::par`。 |
 | **格式化、诊断与本地化** | `std::format` 按需自动链接 `ltl_format.lib`（Ryu 表）、C++23 `std::print`/`println`、`<stacktrace>`、`<source_location>`、`<chrono>` 时区、`std::random_device`、命名 `std::locale`。 |
-| **双 CRT 管道与图形生态** | 穿透 PEB 抹除 `WindowFlags` `0x400`/`0x200` 并同时接管 `msvcrt.dll`/`ucrtbase.dll` fd 表；支持 Win32 GUI、GDI、DirectX 11 / DXGI、`winmm`、`std::fstream`、`std::filesystem`。 |
+| **双 CRT 管道、数学与图形生态** | 穿透 PEB 抹除 `WindowFlags` `0x400`/`0x200` 并同时接管 `msvcrt.dll`/`ucrtbase.dll` fd 表；内置 SSE 标量数学（`fabs`/`sqrt`/`roundf`/`truncf`）、QPC 高精度计时与 MSVC STL 向量化算法桩；支持 Win32 GUI、GDI、DirectX 11 / DXGI、KTUI / WinUI 3 渲染、`winmm`、`std::fstream`、`std::filesystem`。 |
 
 </details>
 
@@ -176,13 +174,13 @@ lld-link /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF /ALIGN:512 /MERGE:.rdata=.t
 | 样例工程 | 规模与语言 | 扁平镜像体积 | 验证重点 |
 | :--- | :--- | :---: | :--- |
 | **[经典 Win32 扫雷](examples/winmine/)** | 纯 C / Win32 | **1.02 MB** | 叶子加密 `.rsrc` 树、`DialogBoxParamW`、`LoadMenuW`、位图/图标/快捷键/字串表 |
-| **[官方 SQLite3 CLI](examples/sqlite/)** | C / SQLite 3.45 | **219 KB** | 交互式 SQL REPL、内存建表查询、管道与控制台 I/O |
-| **[经典 DOOM 引擎](examples/doom/)** | 纯 C（83 文件） | **644 KB** | 软件 3D 光栅化、键盘控制、多声道音频混音、`doom1.wad` 读取 |
-| **[Dear ImGui](examples/imgui/)** | C++17 | **909 KB** | DirectX 11 / DXGI 硬件加速渲染、多窗口停靠 |
-| **[Box2D 3.0](examples/box2d/)** | 纯 C（45 文件） | **569 KB** | 2D 刚体物理引擎与 Win32 GDI 矢量渲染 |
-| **[CHIP-8 虚拟机](examples/chip8/)** | C++20 | **49 KB** | 35 条指令仿真器、定时器、蜂鸣音效 |
+| **[官方 SQLite3 CLI](examples/sqlite/)** | C / SQLite 3.45 | **203 KB** | 交互式 SQL REPL、内存建表查询、管道与控制台 I/O |
+| **[经典 DOOM 引擎](examples/doom/)** | 纯 C（83 文件） | **614 KB** | 软件 3D 光栅化、键盘控制、多声道音频混音、`doom1.wad` 读取 |
+| **[Dear ImGui](examples/imgui/)** | C++17 | **825 KB** | DirectX 11 / DXGI 硬件加速渲染、多窗口停靠 |
+| **[Box2D 3.0](examples/box2d/)** | 纯 C（45 文件） | **562 KB** | 2D 刚体物理引擎与 Win32 GDI 矢量渲染 |
+| **[CHIP-8 虚拟机](examples/chip8/)** | C++20 | **47 KB** | 35 条指令仿真器、定时器、蜂鸣音效 |
 | **[Mimikatz 2.2.0](examples/mimikatz/)** | 复杂 C（114 TUs） | **1.20 MB** | 跨 TU Tentative Definitions 合并、序数导入、双 CRT 管道 |
-| **[Mock CLI 诊断桩](examples/mock_cli/)** | 精炼 C | **5.6 KB** | 全双工管道与参数透传诊断 |
+| **[Mock CLI 诊断桩](examples/mock_cli/)** | 精炼 C | **4.6 KB** | 全双工管道与参数透传诊断 |
 
 </details>
 

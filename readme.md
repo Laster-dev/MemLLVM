@@ -21,7 +21,7 @@
 
 ## 🌟 Overview
 
-**MemLLVM** is an out-of-tree **LLVM New Pass Manager plugin** paired with a freestanding C/C++ runtime (`ltl.lib`), tailored for Windows `clang-cl`. Instead of wrapping executables in a reflective PE loader or OS emulator, MemLLVM transforms LLVM IR at compile time to strip native PE loader assumptions (IAT, `.reloc` directories, OS TLS slots, section alignment), producing a **single contiguous, self-relocating flat binary (`.bin`)**:
+**MemLLVM 2.0** is a **ThinLTO + embedded `lld-link` unified compiler driver (`memllvm-ld.exe`)** paired with a freestanding C/C++ runtime (`ltl.lib`), tailored for Windows `clang-cl`. Instead of wrapping executables in a reflective PE loader or OS emulator, MemLLVM transforms LLVM IR at link time to strip native PE loader assumptions (IAT, `.reloc` directories, OS TLS slots, section alignment), emitting a **single contiguous, self-relocating flat binary (`.bin`) directly from memory with zero intermediate `.exe` on disk**:
 
 ```cpp
 typedef void (*ShellcodeEntry)();
@@ -30,59 +30,57 @@ typedef void (*ShellcodeEntry)();
 
 ---
 
-## 🏗️ Architecture Pipeline
+## 🏗️ Architecture Pipeline (MemLLVM 2.0)
 
 ```mermaid
 flowchart TD
-    Src["Modern C / C++20 Source Code"] --> Front["Clang-cl AST & LLVM IR Optimizer"]
-    Front --> Passes
+    Src["Modern C / C++20 Source Code"] --> Front["Standard clang-cl -flto=thin (Zero Front-End Plugin, Parallel Bitcode)"]
+    Front --> LD
 
-    subgraph Passes["MemLLVM 8-Stage IR Pass Plugin"]
+    subgraph LD["memllvm-ld.exe Unified Link & Pack Driver (In-Process, Zero .exe on Disk)"]
         direction TB
-        P1["1. AutoMemoryPass — Freestanding Heap Synthesis"] --> P2["2. StlStubPass — TLS / Exception Stubbing"]
-        P2 --> P3["3. GlobalLifecyclePass — IR Ctor / Dtor Dispatch"]
-        P3 --> P4["4. GlobalSectionPass — Flat Section Merging"]
-        P4 --> P5["5. GlobalPointerPass — VTable & Pointer Rebasing"]
-        P5 --> P6["6. AutoLoadLibraryPass — On-Demand Subsystem DLLs"]
-        P6 --> P7["7. StackStringPass — Compound Stack Pool JIT Decrypt & Wipe"]
-        P7 --> P8["8. ApiResolvePass — IAT Stripping & Session-Polymorphic PEB Hash"]
+        L1["1. Whole-Program ThinLTO Index, Dead-Function Elimination & Cross-TU Inlining"] --> L2["2. Content-Addressed Incremental Cache (FNV-1a, Rebuilds Modified Modules Only)"]
+        L2 --> L3["3. Embedded MemLLVM 8-Stage IR Passes (Lazy API Cache Thunks, Stack String Pool, TLS/EH)"]
+        L3 --> L4["4. Embedded lld-link COFF Linker (In-Memory PE Buffer, Native /OPT:REF & /OPT:ICF)"]
+        L4 --> L5["5. Embedded Flat Packer (ULEB128 Delta Reloc Table + Rebase Stub + .rsrc Leaf Encryption)"]
     end
 
-    Passes --> Link["COFF Objects + Freestanding Runtime (ltl.lib / /MT)"]
-    Link --> Pack["Native Flat Packer (memllvm_pack.exe) + Self-Rebase Stub + .rsrc Leaf Encryption"]
-    Pack --> Out(["Standalone Self-Relocating Flat Binary (.bin)"])
+    LD --> Out(["Standalone Self-Relocating Flat Binary (.bin)"])
 ```
+
+> **Backward Compatibility**: The v1.x per-TU plugin workflow (`clang-cl -fpass-plugin=MemLLVM.dll` + `lld-link` + `memllvm_pack.exe`) remains fully supported and toggleable in Visual Studio Property Pages.
 
 ---
 
 ## 🚀 Quick Start
 
 <details open>
-<summary><b>Path A: CLI Fast Track (Recommended)</b></summary>
+<summary><b>Path A: CLI Fast Track (MemLLVM 2.0 Recommended)</b></summary>
 
 ```bat
-:: 1. Compile source into COFF object with MemLLVM Pass (/MT required to match ltl.lib)
-clang-cl /c /O2 /MT /GS- /GR- /clang:-fpass-plugin="%MEMLLVM_DIR%\bin\MemLLVM.dll" ^
+:: 1. Compile source into ThinLTO bitcode with stock clang-cl (no front-end plugin required)
+clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
   /clang:-fno-jump-tables /clang:-fno-builtin ^
   /I"%MEMLLVM_DIR%\include" /I"%MEMLLVM_DIR%\ltl\include" ^
   main.cpp /Fo:main.obj
 
-:: 2. Link with freestanding LTL runtime (ltl.lib is built with /MT; no default CRT)
-lld-link /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF /ALIGN:512 /MERGE:.rdata=.text ^
+:: 2. Run ThinLTO incremental cache, MemLLVM IR passes, COFF link & zero-.exe .bin emission in one step
+"%MEMLLVM_DIR%\Tools\memllvm-ld.exe" /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF ^
+  /ALIGN:16 /FILEALIGN:16 /MERGE:.rdata=.text ^
   /LIBPATH:"%MEMLLVM_DIR%\lib" /LIBPATH:"%MEMLLVM_DIR%\ltl" ^
-  main.obj ltl.lib kernel32.lib user32.lib /OUT:main.exe
+  /memllvm-out:main.bin /memllvm-lto-cache:.lto_cache ^
+  main.obj ltl.lib kernel32.lib user32.lib
 
-:: 3. Extract self-relocating flat binary (.bin) — zero Python required
-"%MEMLLVM_DIR%\Tools\memllvm_pack.exe" main.exe main.bin
-
-:: 4. Execute with bundled loader
+:: 3. Execute with bundled loader
 "%MEMLLVM_DIR%\Tools\scloader_cli.exe" main.bin
 ```
+
+> Pass `/memllvm-keep-pe` to also keep the intermediate PE `.exe` for `dumpbin`/disassembly debugging; pass `/memllvm-string-encrypt:0` for minimal footprint (a Win32 `MessageBoxW` payload compiles down to **572 bytes**).
 
 </details>
 
 <details>
-<summary><b>Path B: Visual Studio Project Templates & One-Click Setup (Recommended IDE Flow)</b></summary>
+<summary><b>Path B: Visual Studio Project Templates & Property Page UI (Recommended IDE Flow)</b></summary>
 
 1. Download `MemLLVM-SDK-windows-x64.zip` from [GitHub Releases](https://github.com/Laster-dev/MemLLVM/releases) and extract it (e.g. `C:\MemLLVM`).
 2. In Visual Studio Installer, ensure **C++ Clang Compiler for Windows** and **MSBuild support for LLVM toolset** are installed.
@@ -90,19 +88,18 @@ lld-link /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF /ALIGN:512 /MERGE:.rdata=.t
 4. Open Visual Studio -> **Create a new project** -> search **MemLLVM**:
    * **MemLLVM Flat Binary (Console C++20)**
    * **MemLLVM Flat Binary (Win32 GUI)**
-5. Build or press **F5 / Ctrl+F5** directly! The template imports [`vs/MemLLVM.props`](vs/MemLLVM.props) and [`vs/MemLLVM.targets`](vs/MemLLVM.targets), automatically binding the pinned toolchain, `/MT` + `ltl.lib`, `MemLLVM.dll` pass plugin, `memllvm_pack.exe` `.bin` generation, and F5 loader execution.
+5. Build or press **F5 / Ctrl+F5** directly! Open **Project Properties -> Configuration Properties -> MemLLVM** ([`vs/MemLLVM.xml`](vs/MemLLVM.xml)) to configure all MemLLVM 2.0 options visually:
+   * **Enable MemLLVM 2.0 ThinLTO Pipeline (`MemLLVMUseLTO`)**: Enabled by default (`memllvm-ld.exe` zero-plugin direct `.bin`); set to `No` for v1.x per-TU plugin fallback
+   * **String Encryption Level (`MemLLVMStringEncrypt`)**: Off / Smart / Force All
+   * **API Polymorphic Hash Seed (`MemLLVMHashSeed`)** & **Verbose Build Logging (`MemLLVMVerbose`)**
+   * **Keep Intermediate PE (`MemLLVMKeepPE`)** & **Disable `.bin` Auto-Packing (`MemLLVMNoPack`)**
+   * **ThinLTO Incremental Cache Dir (`MemLLVMLtoCacheDir`)**, **Flat Binary Output Path (`MemLLVMFlatBinPath`)**, and custom toolchain paths (`MemLLVMLdExe`, etc.)
 
 <details>
-<summary>Manual `.vcxproj` property checklist (if migrating an existing project)</summary>
+<summary>Manual `.vcxproj` migration checklist (alternative)</summary>
 
-* **General -> Platform Toolset**: `LLVM (clang-cl)`
-* **C/C++ -> Additional Include Directories**: `$(MEMLLVM_DIR)\include;$(MEMLLVM_DIR)\ltl\include;%(AdditionalIncludeDirectories)`
-* **C/C++ -> Code Generation**: Runtime Library `Multi-threaded (/MT)`, Exceptions `Yes (/EHsc)`, Security Check `Disable (/GS-)`
-* **C/C++ -> Command Line -> Additional Options**: `/clang:-fpass-plugin="$(MEMLLVM_DIR)\bin\MemLLVM.dll" /clang:-fno-jump-tables /clang:-fno-builtin`
-* **Linker -> Additional Library Directories**: `$(MEMLLVM_DIR)\lib;$(MEMLLVM_DIR)\ltl;%(AdditionalLibraryDirectories)`
-* **Linker -> Input**: Ignore All Default Libraries `Yes (/NODEFAULTLIB)`, Additional Dependencies `ltl.lib;kernel32.lib;user32.lib;`
-* **Linker -> Advanced -> Entry Point**: `main`
-* **Post-Build Event**: `"$(MEMLLVM_DIR)\Tools\memllvm_pack.exe" "$(TargetPath)" "$(TargetDir)$(TargetName).bin"`
+* Import `$(MEMLLVM_DIR)\vs\MemLLVM.props` (before `Microsoft.Cpp.props`) and `$(MEMLLVM_DIR)\vs\MemLLVM.targets` (after `Microsoft.Cpp.targets`) in any existing `.vcxproj` to automatically enable the MemLLVM 2.0 pipeline and Visual Studio Property Page UI.
+* Or configure v1.x manually: Platform Toolset `LLVM (clang-cl)`, Runtime Library `/MT`, Additional Options `/clang:-fpass-plugin="$(MEMLLVM_DIR)\bin\MemLLVM.dll" /clang:-fno-jump-tables /clang:-fno-builtin`, Linker `/NODEFAULTLIB` + `ltl.lib`, Post-Build Event invoking `memllvm_pack.exe`.
 
 </details>
 
@@ -130,14 +127,15 @@ lld-link /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF /ALIGN:512 /MERGE:.rdata=.t
 | Domain | Supported Capabilities |
 | :--- | :--- |
 | **C++20/23 Language Core** | Templates, concepts, lambdas, `constexpr`, virtual inheritance & vtables, Meyers thread-safe local statics (rewritten to atomic CAS, no OS TLS), C++20 coroutines (`co_await` / `co_return`). |
-| **Session-Polymorphic API Hash** | Per-session randomized 4-parameter PEB hashing (`Seed`, `ROT`, `MUL`, `XOR`) injected into `Resolver.bc` and `ApiResolvePass`; `ltl.lib` decouples via `MemLLVM_GetApiAddressByName`. |
+| **Polymorphic API Hash & Lazy Cache** | Per-session randomized 4-parameter PEB hashing (`Seed`, `ROT`, `MUL`, `XOR`) with per-API 8-byte `.bss` lazy cache thunks (3-instruction hot-path hit without repeated PEB walks), while keeping one-shot entry calls uncached for minimal size. |
+| **ULEB128 Delta Reloc Table** | Internal pointers & C++ vtables stay native read-only constants (preserving `/OPT:REF` & `/OPT:ICF`) and are rebased once at startup via a compact ULEB128 delta-encoded `DIR64` relocation stub. |
 | **Stack String JIT Decrypt & Wipe** | `StackStringPass` merges function constants into encrypted `@func.str_pool`, decrypts on entry (`__memllvm_jit_decrypt`), and physically zeroes via `__memllvm_jit_wipe` on return. |
 | **PE `.rsrc` & Leaf Encryption** | Preserves `.rsrc` 3-level tree while encrypting each leaf payload with per-leaf random keys; `crt_resources.cpp` decrypts on demand, creates GDI/kernel handles, and `SecureZeroMemory`-wipes buffers. |
 | **Ordinal-Only (`[NONAME]`) Exports** | Pre-indexed 2,729 ordinal exports across 80 Windows 10/11 SDK DLLs with recursive multi-hop forwarder resolution (`DLL.#ord` / `DLL.func`). |
 | **C++ Exceptions & Unwinding** | Full `try`/`catch`/`throw`/rethrow via `.pdata` preservation and runtime `RtlAddFunctionTable` registration (`MEMLLVME`). |
 | **Concurrency & Parallelism** | `std::thread`, `std::jthread`, `std::mutex`, `std::condition_variable`, `std::shared_mutex`, `std::async`/`future`, `<semaphore>`, `<latch>`, `<barrier>`, `std::atomic::wait`, `std::execution::par`. |
 | **Formatting, Diagnostics & Locale** | On-demand `std::format` Ryu tables (`ltl_format.lib`), C++23 `std::print`/`println`, `<stacktrace>`, `<source_location>`, `<chrono>` tzdb, `std::random_device`, named `std::locale`. |
-| **Dual-CRT Stdio & Graphics** | Clears PEB `WindowFlags` `0x400`/`0x200` and intercepts both `msvcrt.dll` & `ucrtbase.dll` fd tables; supports Win32 GUI, GDI, DirectX 11 / DXGI, `winmm`, `std::fstream`, `std::filesystem`. |
+| **Dual-CRT Stdio, Math & Graphics** | Clears PEB `WindowFlags` `0x400`/`0x200` and intercepts both `msvcrt.dll` & `ucrtbase.dll` fd tables; built-in SSE scalar math (`fabs`/`sqrt`/`roundf`/`truncf`), QPC timing & MSVC STL vectorized algorithm shims; supports Win32 GUI, GDI, DirectX 11 / DXGI, KTUI / WinUI 3 rendering, `winmm`, `std::fstream`, `std::filesystem`. |
 
 </details>
 
@@ -176,13 +174,13 @@ Run `examples\build_all.bat` (or `powershell -File examples\build_all.ps1`) to b
 | Project | Scale / Language | Flat Binary Size | Highlights |
 | :--- | :--- | :---: | :--- |
 | **[WinMine](examples/winmine/)** | Pure C / Win32 | **1.02 MB** | Full encrypted `.rsrc` tree (`DialogBoxParamW`, `LoadMenuW`, bitmaps, icons, accelerators, `LoadStringW`) |
-| **[SQLite3 CLI](examples/sqlite/)** | C / SQLite 3.45 | **219 KB** | Interactive SQL REPL, pipe & console stdio |
-| **[DOOM](examples/doom/)** | Pure C (83 files) | **644 KB** | Software 3D rasterizer, keyboard input, audio mixer, `doom1.wad` streaming |
-| **[Dear ImGui](examples/imgui/)** | C++17 | **909 KB** | Hardware-accelerated DirectX 11 / DXGI, multi-window docking |
-| **[Box2D 3.0](examples/box2d/)** | Pure C (45 files) | **569 KB** | 2D rigid body physics + Win32 GDI rendering |
-| **[CHIP-8 VM](examples/chip8/)** | C++20 | **49 KB** | 35-opcode CPU emulator, timers, sound, *Pong*/*Tetris* |
+| **[SQLite3 CLI](examples/sqlite/)** | C / SQLite 3.45 | **203 KB** | Interactive SQL REPL, pipe & console stdio |
+| **[DOOM](examples/doom/)** | Pure C (83 files) | **614 KB** | Software 3D rasterizer, keyboard input, audio mixer, `doom1.wad` streaming |
+| **[Dear ImGui](examples/imgui/)** | C++17 | **825 KB** | Hardware-accelerated DirectX 11 / DXGI, multi-window docking |
+| **[Box2D 3.0](examples/box2d/)** | Pure C (45 files) | **562 KB** | 2D rigid body physics + Win32 GDI rendering |
+| **[CHIP-8 VM](examples/chip8/)** | C++20 | **47 KB** | 35-opcode CPU emulator, timers, sound, *Pong*/*Tetris* |
 | **[Mimikatz 2.2.0](examples/mimikatz/)** | Complex C (114 TUs) | **1.20 MB** | Cross-TU tentative defs, ordinal imports, dual-CRT pipe I/O |
-| **[Mock CLI](examples/mock_cli/)** | Minimal C | **5.6 KB** | Full-duplex stdio pipe & argument diagnostics |
+| **[Mock CLI](examples/mock_cli/)** | Minimal C | **4.6 KB** | Full-duplex stdio pipe & argument diagnostics |
 
 </details>
 

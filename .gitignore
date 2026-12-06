@@ -65,6 +65,7 @@ CMakeUserPresets.json
 !Tools/SCLoader.exe
 !Tools/scloader_cli.exe
 !Tools/memllvm_pack.exe
+!Tools/memllvm-ld.exe
 
 # Ignore screenshots, temporary bitmaps, and savegames
 *.bmp

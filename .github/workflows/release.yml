@@ -245,7 +245,8 @@ jobs:
             "release_artifacts/imgui_demo.bin",
             "Tools/SCLoader.exe",
             "Tools/scloader_cli.exe",
-            "Tools/memllvm_pack.exe"
+            "Tools/memllvm_pack.exe",
+            "Tools/memllvm-ld.exe"
           )
           Write-Host "=========================================================="
           Write-Host "       MemLLVM Release Artifacts Verification Matrix       "
@@ -296,8 +297,11 @@ jobs:
             Copy-Item -Recurse "ltl/include/*" "$sdk/include/" -Force
           }
 
-          # 3. Native packer tool only (no SCLoader / test / legacy Python tools)
+          # 3. Native linker & packer tools (memllvm-ld.exe + memllvm_pack.exe)
           Copy-Item "Tools/memllvm_pack.exe" "$sdk/Tools/" -Force
+          if (Test-Path "Tools/memllvm-ld.exe") {
+            Copy-Item "Tools/memllvm-ld.exe" "$sdk/Tools/" -Force
+          }
 
           # 4. Visual Studio MSBuild props/targets, GUI property page & templates
           if (Test-Path "vs") {
@@ -388,7 +392,7 @@ jobs:
               - `bin/`: `MemLLVM.dll` LLVM Pass Plugin
               - `lib/`: `ltl.lib` and `ltl_format.lib` freestanding runtimes
               - `include/`: LTL freestanding C/C++20 runtime headers
-              - `Tools/`: `memllvm_pack.exe` zero-dependency native flat binary packer
+              - `Tools/`: `memllvm-ld.exe` (MemLLVM 2.0 ThinLTO direct `.bin` linker) & `memllvm_pack.exe` native flat binary packer
               - `vs/`: `MemLLVM.props`, `MemLLVM.targets`, `MemLLVM.xml` (Visual Studio Property Page UI), and VS Project Templates (Console C++20 & Win32 GUI)
             - **`clang-plugin-toolchain.zip`**: Standalone download of the hermetic Clang compiler toolchain
             - **`MemLLVM-Tests.zip`**: Representative modern C and C++ test suite containing source `.cpp` files, compiled `.bin` flat binaries, batch verification scripts, and test assets
@@ -413,6 +417,7 @@ jobs:
             Tools/SCLoader.exe
             Tools/scloader_cli.exe
             Tools/memllvm_pack.exe
+            Tools/memllvm-ld.exe
             release_artifacts/box2d.bin
             release_artifacts/chip8.bin
             release_artifacts/doom.bin
