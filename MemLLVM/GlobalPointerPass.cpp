@@ -13,6 +13,7 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 
 #include <functional>
 #include <set>
@@ -169,32 +170,10 @@ PreservedAnalyses GlobalPointerPass::run(Module &M, ModuleAnalysisManager &MAM) 
   errs() << "[MemLLVM] Running GlobalPointerPass: auto-rebasing " 
          << Rebases.size() << " pointer slot(s) across " << ModifiedGVs.size() << " global(s)\n";
 
-  Instruction *InsertBefore = nullptr;
-  Function *TuInit = nullptr;
-  if (HasEntry) {
-    InsertBefore = &*EntryFn->getEntryBlock().getFirstInsertionPt();
-    for (Instruction &I : EntryFn->getEntryBlock()) {
-      if (auto *CI = dyn_cast<CallInst>(&I)) {
-        if (getDirectCallee(*CI) && getDirectCallee(*CI)->getName() == "LoadLibraryA") {
-          InsertBefore = I.getNextNode();
-        }
-      }
-    }
-  } else {
-    TuInit = getOrCreateTuInit(M);
-    InsertBefore = &*TuInit->getEntryBlock().getFirstInsertionPt();
-  }
-
   LLVMContext &Ctx = M.getContext();
   Type *Int32Ty = Type::getInt32Ty(Ctx);
-
-  IRBuilder<> Builder(InsertBefore);
-  Function *TargetFn = InsertBefore->getFunction();
-  if (InsertBefore->getDebugLoc()) {
-    Builder.SetCurrentDebugLocation(InsertBefore->getDebugLoc());
-  } else if (TargetFn && TargetFn->getSubprogram()) {
-    Builder.SetCurrentDebugLocation(DILocation::get(Ctx, 0, 0, TargetFn->getSubprogram()));
-  }
+  Type *PtrTy = PointerType::get(Ctx, 0);
+  FunctionType *VoidFnTy = FunctionType::get(Type::getVoidTy(Ctx), false);
 
   // Declared lazily: only modules with address-taken APIs need it, and
   // ApiResolvePass links the real body afterwards.
@@ -209,7 +188,7 @@ PreservedAnalyses GlobalPointerPass::run(Module &M, ModuleAnalysisManager &MAM) 
   if (HaveResolver) {
     ResolverFn = M.getOrInsertFunction(
         "MemLLVM_GetApiAddress",
-        FunctionType::get(PointerType::get(Ctx, 0), {Int32Ty}, false));
+        FunctionType::get(PtrTy, {Int32Ty}, false));
     unsigned NumDynamic = 0;
     for (auto &Entry : Rebases) if (Entry.DynamicHash) ++NumDynamic;
     errs() << "[MemLLVM] GlobalPointerPass: resolving " << NumDynamic
@@ -218,14 +197,14 @@ PreservedAnalyses GlobalPointerPass::run(Module &M, ModuleAnalysisManager &MAM) 
   if (HaveOrdinalResolver) {
     ResolverByOrdinalFn = M.getOrInsertFunction(
         "MemLLVM_GetApiAddressByOrdinal",
-        FunctionType::get(PointerType::get(Ctx, 0), {Int32Ty, Int32Ty}, false));
+        FunctionType::get(PtrTy, {Int32Ty, Int32Ty}, false));
     unsigned NumDynamicOrd = 0;
     for (auto &Entry : Rebases) if (Entry.DynamicOrdinal) ++NumDynamicOrd;
     errs() << "[MemLLVM] GlobalPointerPass: resolving " << NumDynamicOrd
            << " address-taken ordinal API pointer(s) via PEB/Ordinal at entry\n";
   }
 
-  for (auto &Entry : Rebases) {
+  auto emitRebaseStore = [&](IRBuilder<> &B, const PointerRebaseEntry &Entry) {
     Value *SlotPtr = nullptr;
     if (Entry.Path.empty()) {
       SlotPtr = Entry.GV;
@@ -235,23 +214,112 @@ PreservedAnalyses GlobalPointerPass::run(Module &M, ModuleAnalysisManager &MAM) 
       for (uint32_t idx : Entry.Path) {
         GepIndices.push_back(ConstantInt::get(Int32Ty, idx));
       }
-      SlotPtr = Builder.CreateInBoundsGEP(Entry.GV->getValueType(), Entry.GV, GepIndices);
+      SlotPtr = B.CreateInBoundsGEP(Entry.GV->getValueType(), Entry.GV, GepIndices);
     }
 
     if (Entry.DynamicOrdinal) {
-      Value *FnPtr = Builder.CreateCall(
+      Value *FnPtr = B.CreateCall(
           ResolverByOrdinalFn,
           {ConstantInt::get(Int32Ty, Entry.DynamicDllHash),
            ConstantInt::get(Int32Ty, Entry.DynamicOrdinal)},
           Entry.DynamicName + ".ptr");
-      Builder.CreateStore(FnPtr, SlotPtr);
+      B.CreateStore(FnPtr, SlotPtr);
     } else if (Entry.DynamicHash) {
-      Value *FnPtr = Builder.CreateCall(
+      Value *FnPtr = B.CreateCall(
           ResolverFn, {ConstantInt::get(Int32Ty, Entry.DynamicHash)},
           Entry.DynamicName + ".ptr");
-      Builder.CreateStore(FnPtr, SlotPtr);
+      B.CreateStore(FnPtr, SlotPtr);
     } else {
-      Builder.CreateStore(Entry.Target, SlotPtr);
+      B.CreateStore(Entry.Target, SlotPtr);
+    }
+  };
+
+  // Group rebases by owning GlobalVariable so COMDAT globals (e.g. C++ vtables)
+  // get an associative .rdata$mlim slot bound to GV->getComdat(). When lld-link
+  // /OPT:REF discards an unused vtable COMDAT, its associative init slot and
+  // rebase helper are automatically dead-stripped too!
+  DenseMap<GlobalVariable *, SmallVector<const PointerRebaseEntry *, 8>> RebasesByGV;
+  SmallVector<GlobalVariable *, 32> OrderedGVs;
+  for (const auto &Entry : Rebases) {
+    auto &Vec = RebasesByGV[Entry.GV];
+    if (Vec.empty()) OrderedGVs.push_back(Entry.GV);
+    Vec.push_back(&Entry);
+  }
+
+  SmallVector<const PointerRebaseEntry *, 16> EagerRebases;
+  SmallVector<GlobalValue *, 32> AssociatedSlots;
+  uint32_t ModHash = calculateRor13(M.getModuleIdentifier());
+  unsigned ComdatRebaseCount = 0;
+
+  for (GlobalVariable *GV : OrderedGVs) {
+    auto &Entries = RebasesByGV[GV];
+    if (GV->hasComdat()) {
+      std::string Tag = std::to_string(ModHash) + "_" + std::to_string(ComdatRebaseCount++);
+      Function *RebaseFn = Function::Create(
+          VoidFnTy, GlobalValue::InternalLinkage,
+          "__memllvm_rebase_" + Tag, &M);
+      RebaseFn->addFnAttr(Attribute::NoUnwind);
+      BasicBlock *BB = BasicBlock::Create(Ctx, "entry", RebaseFn);
+      IRBuilder<> RB(BB);
+      for (const PointerRebaseEntry *E : Entries) {
+        emitRebaseStore(RB, *E);
+      }
+      RB.CreateRetVoid();
+
+      auto *SlotGV = new GlobalVariable(
+          M, PtrTy, /*isConstant=*/true,
+          GlobalValue::InternalLinkage, RebaseFn,
+          "__memllvm_init_slot_c_" + Tag);
+      SlotGV->setSection(".rdata$mlim");
+      SlotGV->setAlignment(Align(8));
+      SlotGV->setComdat(GV->getComdat());
+      AssociatedSlots.push_back(SlotGV);
+    } else {
+      for (const PointerRebaseEntry *E : Entries) {
+        EagerRebases.push_back(E);
+      }
+    }
+  }
+
+  if (!AssociatedSlots.empty()) {
+    appendToCompilerUsed(M, AssociatedSlots);
+    errs() << "[MemLLVM] GlobalPointerPass: emitted " << AssociatedSlots.size()
+           << " associative COMDAT rebase slot(s) for /OPT:REF dead-stripping\n";
+  }
+
+  if (!EagerRebases.empty()) {
+    Instruction *InsertBefore = nullptr;
+    Function *TuInit = nullptr;
+    if (HasEntry) {
+      InsertBefore = &*EntryFn->getEntryBlock().getFirstInsertionPt();
+      for (Instruction &I : EntryFn->getEntryBlock()) {
+        if (auto *CI = dyn_cast<CallInst>(&I)) {
+          if (getDirectCallee(*CI) && getDirectCallee(*CI)->getName() == "LoadLibraryA") {
+            InsertBefore = I.getNextNode();
+          }
+        }
+      }
+    } else {
+      TuInit = getOrCreateTuInit(M);
+      InsertBefore = &*TuInit->getEntryBlock().getFirstInsertionPt();
+    }
+
+    IRBuilder<> Builder(InsertBefore);
+    Function *TargetFn = InsertBefore->getFunction();
+    if (InsertBefore->getDebugLoc()) {
+      Builder.SetCurrentDebugLocation(InsertBefore->getDebugLoc());
+    } else if (TargetFn && TargetFn->getSubprogram()) {
+      Builder.SetCurrentDebugLocation(DILocation::get(Ctx, 0, 0, TargetFn->getSubprogram()));
+    }
+
+    for (const PointerRebaseEntry *E : EagerRebases) {
+      emitRebaseStore(Builder, *E);
+    }
+
+    if (!HasEntry) {
+      registerTuInit(M, TuInit);
+      errs() << "[MemLLVM] GlobalPointerPass: initialisation deferred to @"
+             << TuInit->getName() << " (dispatched from the entry TU)\n";
     }
   }
 
@@ -267,12 +335,6 @@ PreservedAnalyses GlobalPointerPass::run(Module &M, ModuleAnalysisManager &MAM) 
     if (GV->hasSection() && GV->getSection().starts_with(".text")) {
       GV->setSection("");
     }
-  }
-
-  if (!HasEntry) {
-    registerTuInit(M, TuInit);
-    errs() << "[MemLLVM] GlobalPointerPass: initialisation deferred to @"
-           << TuInit->getName() << " (dispatched from the entry TU)\n";
   }
 
   return PreservedAnalyses::none();
