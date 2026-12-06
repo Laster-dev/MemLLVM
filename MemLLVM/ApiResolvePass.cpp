@@ -309,6 +309,12 @@ PreservedAnalyses ApiResolvePass::run(Module &M, ModuleAnalysisManager &MAM) {
   // 4. Rewrite each external call to dynamic indirect call (with per-API lazy cache thunk)
   const bool Verbose = (getenv("MEMLLVM_VERBOSE") != nullptr);
   std::set<Function *> ResolvedCallees;
+  DenseMap<Function *, unsigned> CalleeUseCount;
+  for (CallBase *CB : CallsToResolve) {
+    if (Function *Callee = getDirectCallee(*CB)) {
+      CalleeUseCount[Callee]++;
+    }
+  }
   DenseMap<Function *, Function *> CachedThunkMap;
   Type *PtrTy = PointerType::get(M.getContext(), 0);
   FunctionType *ThunkFnTy = FunctionType::get(PtrTy, false);
@@ -401,8 +407,27 @@ PreservedAnalyses ApiResolvePass::run(Module &M, ModuleAnalysisManager &MAM) {
     } else if (CB->getFunction() && CB->getFunction()->getSubprogram()) {
       Builder.SetCurrentDebugLocation(DILocation::get(M.getContext(), 0, 0, CB->getFunction()->getSubprogram()));
     }
-    Function *Thunk = getOrCreateCachedThunk(Callee, ApiName, ApiHash, IsOrdinal, OrdDll, Ordinal);
-    Value *RawFuncPtr = Builder.CreateCall(Thunk, {}, "api_ptr");
+    bool SkipCache = !IsLtlModule && CalleeUseCount[Callee] == 1 &&
+                     CB->getParent() && pred_empty(CB->getParent()) &&
+                     CB->getFunction() &&
+                     (CB->getFunction()->getName() == "main" ||
+                      CB->getFunction()->getName() == "wWinMain" ||
+                      CB->getFunction()->getName() == "WinMain");
+    Value *RawFuncPtr = nullptr;
+    if (SkipCache) {
+      if (IsOrdinal) {
+        uint32_t DllHash = OrdDll.empty() ? 0 : getDllHash(OrdDll);
+        RawFuncPtr = Builder.CreateCall(
+            ResolverByOrdinalFn,
+            {Builder.getInt32(DllHash), Builder.getInt32(Ordinal)},
+            "api_ord_ptr");
+      } else {
+        RawFuncPtr = Builder.CreateCall(ResolverFn, {Builder.getInt32(ApiHash)}, "api_ptr");
+      }
+    } else {
+      Function *Thunk = getOrCreateCachedThunk(Callee, ApiName, ApiHash, IsOrdinal, OrdDll, Ordinal);
+      RawFuncPtr = Builder.CreateCall(Thunk, {}, "api_ptr");
+    }
 
     CB->setCalledOperand(RawFuncPtr);
   }
