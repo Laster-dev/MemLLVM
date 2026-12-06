@@ -253,6 +253,30 @@ PreservedAnalyses GlobalPointerPass::run(Module &M, ModuleAnalysisManager &MAM) 
 
   for (GlobalVariable *GV : OrderedGVs) {
     auto &Entries = RebasesByGV[GV];
+    // Promote non-COMDAT globals (including anonymous-namespace InternalLinkage
+    // vtables and plain ExternalLinkage pointer tables without custom sections)
+    // into their own COMDAT so their .rdata$mlim rebase slot can be associative
+    // and 100% dead-stripped by lld-link /OPT:REF when unused.
+    if (!GV->hasComdat() && !GV->hasSection()) {
+      if (GV->hasLocalLinkage()) {
+        std::string UniqueName =
+            (GV->getName() + ".ml_" + std::to_string(ModHash) + "_" +
+             std::to_string(ComdatRebaseCount))
+                .str();
+        GV->setName(UniqueName);
+        GV->setLinkage(GlobalValue::LinkOnceODRLinkage);
+        Comdat *C = M.getOrInsertComdat(GV->getName());
+        C->setSelectionKind(Comdat::Any);
+        GV->setComdat(C);
+      } else if (GV->getLinkage() == GlobalValue::ExternalLinkage ||
+                 GV->getLinkage() == GlobalValue::LinkOnceODRLinkage ||
+                 GV->getLinkage() == GlobalValue::WeakODRLinkage) {
+        Comdat *C = M.getOrInsertComdat(GV->getName());
+        C->setSelectionKind(Comdat::Any);
+        GV->setComdat(C);
+      }
+    }
+
     if (GV->hasComdat()) {
       std::string Tag = std::to_string(ModHash) + "_" + std::to_string(ComdatRebaseCount++);
       Function *RebaseFn = Function::Create(
