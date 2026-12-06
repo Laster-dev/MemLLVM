@@ -306,9 +306,68 @@ PreservedAnalyses ApiResolvePass::run(Module &M, ModuleAnalysisManager &MAM) {
     }
   }
 
-  // 4. Rewrite each external call to dynamic indirect call
+  // 4. Rewrite each external call to dynamic indirect call (with per-API lazy cache thunk)
   const bool Verbose = (getenv("MEMLLVM_VERBOSE") != nullptr);
   std::set<Function *> ResolvedCallees;
+  DenseMap<Function *, Function *> CachedThunkMap;
+  Type *PtrTy = PointerType::get(M.getContext(), 0);
+  FunctionType *ThunkFnTy = FunctionType::get(PtrTy, false);
+  unsigned ThunkCounter = 0;
+
+  auto getOrCreateCachedThunk = [&](Function *Callee, StringRef ApiName, uint32_t ApiHash,
+                                    bool IsOrdinal, const std::string &OrdDll,
+                                    uint32_t Ordinal) -> Function * {
+    auto It = CachedThunkMap.find(Callee);
+    if (It != CachedThunkMap.end()) return It->second;
+
+    std::string Suffix = std::to_string(ThunkCounter++);
+    auto *CacheGV = new GlobalVariable(
+        M, PtrTy, false, GlobalValue::InternalLinkage,
+        ConstantPointerNull::get(cast<PointerType>(PtrTy)),
+        "__memllvm_api_cache_" + Suffix);
+    CacheGV->setAlignment(Align(8));
+
+    Function *Thunk = Function::Create(
+        ThunkFnTy, GlobalValue::InternalLinkage,
+        "__memllvm_resolve_cached_" + Suffix, &M);
+    Thunk->addFnAttr(Attribute::NoInline);
+    Thunk->addFnAttr(Attribute::NoUnwind);
+
+    BasicBlock *EntryBB = BasicBlock::Create(M.getContext(), "entry", Thunk);
+    BasicBlock *MissBB = BasicBlock::Create(M.getContext(), "miss", Thunk);
+    BasicBlock *HitBB = BasicBlock::Create(M.getContext(), "hit", Thunk);
+
+    IRBuilder<> TB(EntryBB);
+    LoadInst *Cached = TB.CreateLoad(PtrTy, CacheGV, "cached");
+    Cached->setAlignment(Align(8));
+    Value *IsNonNull = TB.CreateICmpNE(Cached, ConstantPointerNull::get(cast<PointerType>(PtrTy)));
+    TB.CreateCondBr(IsNonNull, HitBB, MissBB);
+
+    TB.SetInsertPoint(MissBB);
+    Value *Resolved = nullptr;
+    if (IsLtlModule) {
+      Constant *ApiStr = TB.CreateGlobalString(ApiName, ApiName + ".str");
+      Resolved = TB.CreateCall(ResolverByNameFn, {ApiStr}, "api_ptr");
+    } else if (IsOrdinal) {
+      uint32_t DllHash = OrdDll.empty() ? 0 : getDllHash(OrdDll);
+      Resolved = TB.CreateCall(
+          ResolverByOrdinalFn,
+          {TB.getInt32(DllHash), TB.getInt32(Ordinal)},
+          "api_ord_ptr");
+    } else {
+      Resolved = TB.CreateCall(ResolverFn, {TB.getInt32(ApiHash)}, "api_ptr");
+    }
+    StoreInst *SI = TB.CreateStore(Resolved, CacheGV);
+    SI->setAlignment(Align(8));
+    TB.CreateRet(Resolved);
+
+    TB.SetInsertPoint(HitBB);
+    TB.CreateRet(Cached);
+
+    CachedThunkMap[Callee] = Thunk;
+    return Thunk;
+  };
+
   for (size_t idx = 0; idx < CallsToResolve.size(); ++idx) {
     CallBase *CB = CallsToResolve[idx];
     Function *Callee = getDirectCallee(*CB);
@@ -342,20 +401,8 @@ PreservedAnalyses ApiResolvePass::run(Module &M, ModuleAnalysisManager &MAM) {
     } else if (CB->getFunction() && CB->getFunction()->getSubprogram()) {
       Builder.SetCurrentDebugLocation(DILocation::get(M.getContext(), 0, 0, CB->getFunction()->getSubprogram()));
     }
-    Value *RawFuncPtr = nullptr;
-    if (IsLtlModule) {
-      Constant *ApiStr = Builder.CreateGlobalString(ApiName, ApiName + ".str");
-      RawFuncPtr = Builder.CreateCall(ResolverByNameFn, {ApiStr}, "api_ptr");
-    } else if (IsOrdinal) {
-      uint32_t DllHash = OrdDll.empty() ? 0 : getDllHash(OrdDll);
-      RawFuncPtr = Builder.CreateCall(
-          ResolverByOrdinalFn,
-          {Builder.getInt32(DllHash), Builder.getInt32(Ordinal)},
-          "api_ord_ptr");
-    } else {
-      RawFuncPtr =
-          Builder.CreateCall(ResolverFn, {Builder.getInt32(ApiHash)}, "api_ptr");
-    }
+    Function *Thunk = getOrCreateCachedThunk(Callee, ApiName, ApiHash, IsOrdinal, OrdDll, Ordinal);
+    Value *RawFuncPtr = Builder.CreateCall(Thunk, {}, "api_ptr");
 
     CB->setCalledOperand(RawFuncPtr);
   }

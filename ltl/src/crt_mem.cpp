@@ -224,6 +224,34 @@ double trunc(double x) {
     return res;
 }
 
+float fabsf(float x) {
+    uint32_t bits;
+    __builtin_memcpy(&bits, &x, sizeof(bits));
+    bits &= 0x7FFFFFFFu;
+    __builtin_memcpy(&x, &bits, sizeof(bits));
+    return x;
+}
+
+double fabs(double x) {
+    uint64_t bits;
+    __builtin_memcpy(&bits, &x, sizeof(bits));
+    bits &= 0x7FFFFFFFFFFFFFFFull;
+    __builtin_memcpy(&x, &bits, sizeof(bits));
+    return x;
+}
+
+float sqrtf(float x) {
+    float res;
+    __asm__("sqrtss %1, %0" : "=x"(res) : "x"(x));
+    return res;
+}
+
+double sqrt(double x) {
+    double res;
+    __asm__("sqrtsd %1, %0" : "=x"(res) : "x"(x));
+    return res;
+}
+
 int strcmp(const char* s1, const char* s2) {
     while (*s1 && (*s1 == *s2)) {
         s1++;

@@ -290,8 +290,9 @@ bool isStaticShimSymbol(StringRef Name) {
       Name == "LoadBitmapA" || Name == "LoadBitmapW" ||
       Name == "LoadImageA" || Name == "LoadImageW" ||
       Name == "_wassert" || Name == "_assert" ||
-      Name == "floor" || Name == "ceil" || Name == "round" ||
-      Name == "floorf" || Name == "ceilf" ||
+      Name == "floor" || Name == "ceil" || Name == "round" || Name == "trunc" ||
+      Name == "floorf" || Name == "ceilf" || Name == "roundf" || Name == "truncf" ||
+      Name == "fabs" || Name == "fabsf" || Name == "sqrt" || Name == "sqrtf" ||
       Name == "strcmp" || Name == "strncmp" || Name == "_strnicmp" ||
       Name == "_stricmp" || Name == "_wcsicmp" || Name == "wcsncmp" || Name == "_wcsnicmp" ||
       Name == "wcscmp" || Name == "_memicmp" ||
