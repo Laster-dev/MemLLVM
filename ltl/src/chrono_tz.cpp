@@ -153,4 +153,16 @@ void __stdcall __std_tzdb_delete_sys_info(__std_tzdb_sys_info* info) noexcept {
     if (info) HeapFree(GetProcessHeap(), 0, info);
 }
 
+long long __cdecl _Query_perf_frequency() noexcept {
+    LARGE_INTEGER freq = {};
+    QueryPerformanceFrequency(&freq);
+    return freq.QuadPart;
+}
+
+long long __cdecl _Query_perf_counter() noexcept {
+    LARGE_INTEGER ctr = {};
+    QueryPerformanceCounter(&ctr);
+    return ctr.QuadPart;
+}
+
 } // extern "C"

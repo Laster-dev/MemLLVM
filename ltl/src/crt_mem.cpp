@@ -188,6 +188,18 @@ float floorf(float x) {
     return res;
 }
 
+float roundf(float x) {
+    float res;
+    __asm__("roundss $0, %1, %0" : "=x"(res) : "x"(x));
+    return res;
+}
+
+float truncf(float x) {
+    float res;
+    __asm__("roundss $3, %1, %0" : "=x"(res) : "x"(x));
+    return res;
+}
+
 double ceil(double x) {
     double res;
     __asm__("roundsd $2, %1, %0" : "=x"(res) : "x"(x));
@@ -203,6 +215,12 @@ double floor(double x) {
 double round(double x) {
     double res;
     __asm__("roundsd $0, %1, %0" : "=x"(res) : "x"(x));
+    return res;
+}
+
+double trunc(double x) {
+    double res;
+    __asm__("roundsd $3, %1, %0" : "=x"(res) : "x"(x));
     return res;
 }
 
@@ -537,6 +555,264 @@ size_t __stdcall __std_mismatch_8(const void* _First1, const void* _First2, size
     for (size_t i = 0; i < _Count; ++i) if (p1[i] != p2[i]) return i;
     return _Count;
 }
+
+// ----------------------------------------------------------------------------
+// Additional MSVC STL Vectorized Algorithm Helpers (C++20 / VS 2022-2026)
+// Compiled with -ffunction-sections so unused helpers are dead-stripped.
+// ----------------------------------------------------------------------------
+
+const void* __stdcall __std_find_last_trivial_1(const void* _First, const void* _Last, uint8_t _Val) noexcept {
+    const uint8_t* first = static_cast<const uint8_t*>(_First);
+    const uint8_t* p = static_cast<const uint8_t*>(_Last);
+    while (p != first) {
+        --p;
+        if (*p == _Val) return p;
+    }
+    return _Last;
+}
+
+const void* __stdcall __std_find_last_trivial_2(const void* _First, const void* _Last, uint16_t _Val) noexcept {
+    const uint16_t* first = static_cast<const uint16_t*>(_First);
+    const uint16_t* p = static_cast<const uint16_t*>(_Last);
+    while (p != first) {
+        --p;
+        if (*p == _Val) return p;
+    }
+    return _Last;
+}
+
+const void* __stdcall __std_find_last_trivial_4(const void* _First, const void* _Last, uint32_t _Val) noexcept {
+    const uint32_t* first = static_cast<const uint32_t*>(_First);
+    const uint32_t* p = static_cast<const uint32_t*>(_Last);
+    while (p != first) {
+        --p;
+        if (*p == _Val) return p;
+    }
+    return _Last;
+}
+
+const void* __stdcall __std_find_last_trivial_8(const void* _First, const void* _Last, uint64_t _Val) noexcept {
+    const uint64_t* first = static_cast<const uint64_t*>(_First);
+    const uint64_t* p = static_cast<const uint64_t*>(_Last);
+    while (p != first) {
+        --p;
+        if (*p == _Val) return p;
+    }
+    return _Last;
+}
+
+size_t __stdcall __std_find_first_of_trivial_pos_1(
+    const void* _Haystack, size_t _Haystack_length, const void* _Needle, size_t _Needle_length) noexcept {
+    const uint8_t* h = static_cast<const uint8_t*>(_Haystack);
+    const uint8_t* n = static_cast<const uint8_t*>(_Needle);
+    for (size_t i = 0; i < _Haystack_length; ++i) {
+        for (size_t j = 0; j < _Needle_length; ++j) {
+            if (h[i] == n[j]) return i;
+        }
+    }
+    return static_cast<size_t>(-1);
+}
+
+size_t __stdcall __std_find_first_of_trivial_pos_2(
+    const void* _Haystack, size_t _Haystack_length, const void* _Needle, size_t _Needle_length) noexcept {
+    const uint16_t* h = static_cast<const uint16_t*>(_Haystack);
+    const uint16_t* n = static_cast<const uint16_t*>(_Needle);
+    for (size_t i = 0; i < _Haystack_length; ++i) {
+        for (size_t j = 0; j < _Needle_length; ++j) {
+            if (h[i] == n[j]) return i;
+        }
+    }
+    return static_cast<size_t>(-1);
+}
+
+size_t __stdcall __std_find_first_of_trivial_pos_4(
+    const void* _Haystack, size_t _Haystack_length, const void* _Needle, size_t _Needle_length) noexcept {
+    const uint32_t* h = static_cast<const uint32_t*>(_Haystack);
+    const uint32_t* n = static_cast<const uint32_t*>(_Needle);
+    for (size_t i = 0; i < _Haystack_length; ++i) {
+        for (size_t j = 0; j < _Needle_length; ++j) {
+            if (h[i] == n[j]) return i;
+        }
+    }
+    return static_cast<size_t>(-1);
+}
+
+size_t __stdcall __std_find_first_of_trivial_pos_8(
+    const void* _Haystack, size_t _Haystack_length, const void* _Needle, size_t _Needle_length) noexcept {
+    const uint64_t* h = static_cast<const uint64_t*>(_Haystack);
+    const uint64_t* n = static_cast<const uint64_t*>(_Needle);
+    for (size_t i = 0; i < _Haystack_length; ++i) {
+        for (size_t j = 0; j < _Needle_length; ++j) {
+            if (h[i] == n[j]) return i;
+        }
+    }
+    return static_cast<size_t>(-1);
+}
+
+size_t __stdcall __std_find_last_of_trivial_pos_1(
+    const void* _Haystack, size_t _Haystack_length, const void* _Needle, size_t _Needle_length) noexcept {
+    const uint8_t* h = static_cast<const uint8_t*>(_Haystack);
+    const uint8_t* n = static_cast<const uint8_t*>(_Needle);
+    for (size_t i = _Haystack_length; i > 0; --i) {
+        for (size_t j = 0; j < _Needle_length; ++j) {
+            if (h[i - 1] == n[j]) return i - 1;
+        }
+    }
+    return static_cast<size_t>(-1);
+}
+
+size_t __stdcall __std_find_last_of_trivial_pos_2(
+    const void* _Haystack, size_t _Haystack_length, const void* _Needle, size_t _Needle_length) noexcept {
+    const uint16_t* h = static_cast<const uint16_t*>(_Haystack);
+    const uint16_t* n = static_cast<const uint16_t*>(_Needle);
+    for (size_t i = _Haystack_length; i > 0; --i) {
+        for (size_t j = 0; j < _Needle_length; ++j) {
+            if (h[i - 1] == n[j]) return i - 1;
+        }
+    }
+    return static_cast<size_t>(-1);
+}
+
+void* __stdcall __std_remove_1(void* _First, void* _Last, uint8_t _Val) noexcept {
+    uint8_t* out = static_cast<uint8_t*>(_First);
+    uint8_t* end = static_cast<uint8_t*>(_Last);
+    for (uint8_t* p = out; p != end; ++p) {
+        if (*p != _Val) *out++ = *p;
+    }
+    return out;
+}
+
+void* __stdcall __std_remove_2(void* _First, void* _Last, uint16_t _Val) noexcept {
+    uint16_t* out = static_cast<uint16_t*>(_First);
+    uint16_t* end = static_cast<uint16_t*>(_Last);
+    for (uint16_t* p = out; p != end; ++p) {
+        if (*p != _Val) *out++ = *p;
+    }
+    return out;
+}
+
+void* __stdcall __std_remove_4(void* _First, void* _Last, uint32_t _Val) noexcept {
+    uint32_t* out = static_cast<uint32_t*>(_First);
+    uint32_t* end = static_cast<uint32_t*>(_Last);
+    for (uint32_t* p = out; p != end; ++p) {
+        if (*p != _Val) *out++ = *p;
+    }
+    return out;
+}
+
+void* __stdcall __std_remove_8(void* _First, void* _Last, uint64_t _Val) noexcept {
+    uint64_t* out = static_cast<uint64_t*>(_First);
+    uint64_t* end = static_cast<uint64_t*>(_Last);
+    for (uint64_t* p = out; p != end; ++p) {
+        if (*p != _Val) *out++ = *p;
+    }
+    return out;
+}
+
+static inline void memllvm_reverse_bytes(uint8_t* first, uint8_t* last) noexcept {
+    while (first < last) {
+        --last;
+        uint8_t tmp = *first;
+        *first = *last;
+        *last = tmp;
+        ++first;
+    }
+}
+
+void __stdcall __std_rotate(void* _First, void* _Mid, void* _Last) noexcept {
+    uint8_t* first = static_cast<uint8_t*>(_First);
+    uint8_t* mid = static_cast<uint8_t*>(_Mid);
+    uint8_t* last = static_cast<uint8_t*>(_Last);
+    if (first == mid || mid == last) return;
+    memllvm_reverse_bytes(first, mid);
+    memllvm_reverse_bytes(mid, last);
+    memllvm_reverse_bytes(first, last);
+}
+
+void __cdecl __std_swap_ranges_trivially_swappable_noalias(
+    void* _First1, void* _Last1, void* _First2) noexcept {
+    uint8_t* p1 = static_cast<uint8_t*>(_First1);
+    uint8_t* end1 = static_cast<uint8_t*>(_Last1);
+    uint8_t* p2 = static_cast<uint8_t*>(_First2);
+    while (p1 != end1) {
+        uint8_t tmp = *p1;
+        *p1++ = *p2;
+        *p2++ = tmp;
+    }
+}
+
+#define MEMLLVM_DEFINE_MINMAX_ELEMENT(SUFFIX, TYPE) \
+const void* __stdcall __std_min_element_##SUFFIX(const void* _First, const void* _Last) noexcept { \
+    const TYPE* p = static_cast<const TYPE*>(_First); \
+    const TYPE* end = static_cast<const TYPE*>(_Last); \
+    if (p == end) return _Last; \
+    const TYPE* best = p++; \
+    for (; p != end; ++p) { if (*p < *best) best = p; } \
+    return best; \
+} \
+const void* __stdcall __std_max_element_##SUFFIX(const void* _First, const void* _Last) noexcept { \
+    const TYPE* p = static_cast<const TYPE*>(_First); \
+    const TYPE* end = static_cast<const TYPE*>(_Last); \
+    if (p == end) return _Last; \
+    const TYPE* best = p++; \
+    for (; p != end; ++p) { if (*best < *p) best = p; } \
+    return best; \
+}
+
+MEMLLVM_DEFINE_MINMAX_ELEMENT(1i, int8_t)
+MEMLLVM_DEFINE_MINMAX_ELEMENT(1u, uint8_t)
+MEMLLVM_DEFINE_MINMAX_ELEMENT(2i, int16_t)
+MEMLLVM_DEFINE_MINMAX_ELEMENT(2u, uint16_t)
+MEMLLVM_DEFINE_MINMAX_ELEMENT(4i, int32_t)
+MEMLLVM_DEFINE_MINMAX_ELEMENT(4u, uint32_t)
+MEMLLVM_DEFINE_MINMAX_ELEMENT(8i, int64_t)
+MEMLLVM_DEFINE_MINMAX_ELEMENT(8u, uint64_t)
+MEMLLVM_DEFINE_MINMAX_ELEMENT(f_, float)
+MEMLLVM_DEFINE_MINMAX_ELEMENT(d_, double)
+#undef MEMLLVM_DEFINE_MINMAX_ELEMENT
+
+#define MEMLLVM_DEFINE_MIN_VAL(SUFFIX, TYPE) \
+TYPE __stdcall __std_min_##SUFFIX(const void* _First, const void* _Last) noexcept { \
+    const TYPE* p = static_cast<const TYPE*>(_First); \
+    const TYPE* end = static_cast<const TYPE*>(_Last); \
+    if (p == end) return static_cast<TYPE>(0); \
+    TYPE best = *p++; \
+    for (; p != end; ++p) { if (*p < best) best = *p; } \
+    return best; \
+}
+
+#define MEMLLVM_DEFINE_MAX_VAL(SUFFIX, TYPE) \
+TYPE __stdcall __std_max_##SUFFIX(const void* _First, const void* _Last) noexcept { \
+    const TYPE* p = static_cast<const TYPE*>(_First); \
+    const TYPE* end = static_cast<const TYPE*>(_Last); \
+    if (p == end) return static_cast<TYPE>(0); \
+    TYPE best = *p++; \
+    for (; p != end; ++p) { if (best < *p) best = *p; } \
+    return best; \
+}
+
+MEMLLVM_DEFINE_MIN_VAL(1i, int8_t)
+MEMLLVM_DEFINE_MIN_VAL(1u, uint8_t)
+MEMLLVM_DEFINE_MIN_VAL(2i, int16_t)
+MEMLLVM_DEFINE_MIN_VAL(2u, uint16_t)
+MEMLLVM_DEFINE_MIN_VAL(4i, int32_t)
+MEMLLVM_DEFINE_MIN_VAL(4u, uint32_t)
+MEMLLVM_DEFINE_MIN_VAL(8i, int64_t)
+MEMLLVM_DEFINE_MIN_VAL(8u, uint64_t)
+MEMLLVM_DEFINE_MIN_VAL(f, float)
+MEMLLVM_DEFINE_MIN_VAL(d, double)
+
+MEMLLVM_DEFINE_MAX_VAL(1i, int8_t)
+MEMLLVM_DEFINE_MAX_VAL(1u, uint8_t)
+MEMLLVM_DEFINE_MAX_VAL(2i, int16_t)
+MEMLLVM_DEFINE_MAX_VAL(2u, uint16_t)
+MEMLLVM_DEFINE_MAX_VAL(4u, uint32_t)
+MEMLLVM_DEFINE_MAX_VAL(8i, int64_t)
+MEMLLVM_DEFINE_MAX_VAL(8u, uint64_t)
+MEMLLVM_DEFINE_MAX_VAL(f, float)
+MEMLLVM_DEFINE_MAX_VAL(d, double)
+#undef MEMLLVM_DEFINE_MIN_VAL
+#undef MEMLLVM_DEFINE_MAX_VAL
 
 } // extern "C"
 

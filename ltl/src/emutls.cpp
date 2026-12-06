@@ -67,3 +67,8 @@ extern "C" void* MemLLVM_GetThreadLocalAddress(
     }
     return ptr;
 }
+
+extern "C" int __cdecl __tlregdtor(void (__cdecl* func)(void)) noexcept {
+    (void)func;
+    return 0;
+}
