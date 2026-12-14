@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "memllvm_pack_lib.h"
+#include "memllvm_sparse.h"
 
 #pragma comment(lib, "bcrypt.lib")
 
@@ -518,8 +519,72 @@ static int ends_with_ci(const char *s, const char *suffix) {
     return _stricmp(s + sl - su, suffix) == 0;
 }
 
-int memllvm_pack_pe_buffer(const uint8_t *pe_data, size_t pe_size,
-                           const char *out_path, const char *display_name) {
+static int write_flat_image_output(const uint8_t *flat_image, size_t flat_size,
+                                   uint64_t entry_offset, const char *out_path,
+                                   MemllvmPackFormat format) {
+    if (format == MEMLLVM_PACK_FORMAT_RAW) {
+        FILE *out = fopen(out_path, "wb");
+        if (!out) {
+            fprintf(stderr, "[-] cannot open output file: %s\n", out_path);
+            return 1;
+        }
+        if (flat_size > 0 && fwrite(flat_image, 1, flat_size, out) != flat_size) {
+            fprintf(stderr, "[-] failed writing output file: %s\n", out_path);
+            fclose(out);
+            return 1;
+        }
+        fclose(out);
+        printf("[+] Wrote %s (%zu bytes, %.2f KB)\n",
+               out_path, flat_size, (double)flat_size / 1024.0);
+        return 0;
+    }
+
+    if (format == MEMLLVM_PACK_FORMAT_SPARSE_V1) {
+        uint8_t *encoded = NULL;
+        size_t encoded_size = 0;
+        MemllvmSparseEncodeStats stats;
+        MemllvmSparseError err = memllvm_sparse_encode(
+            flat_image, flat_size, entry_offset, &encoded, &encoded_size, &stats);
+        if (err != MEMLLVM_SPARSE_OK) {
+            fprintf(stderr, "[-] sparse-v1 encode failed: %s\n", memllvm_sparse_error_str(err));
+            return 1;
+        }
+
+        FILE *out = fopen(out_path, "wb");
+        if (!out) {
+            fprintf(stderr, "[-] cannot open output file: %s\n", out_path);
+            free(encoded);
+            return 1;
+        }
+        if (encoded_size > 0 && fwrite(encoded, 1, encoded_size, out) != encoded_size) {
+            fprintf(stderr, "[-] failed writing output file: %s\n", out_path);
+            fclose(out);
+            free(encoded);
+            return 1;
+        }
+        fclose(out);
+        free(encoded);
+
+        printf("[+] Sparse-v1: ranges=%u, stored=%zu B, metadata=%zu B, file=%zu B (%.2f KB), memory=%zu B (%.2f KB)\n",
+               stats.range_count, stats.stored_payload_size, stats.metadata_size,
+               stats.file_size, (double)stats.file_size / 1024.0,
+               stats.memory_size, (double)stats.memory_size / 1024.0);
+        if (stats.file_size >= stats.memory_size) {
+            printf("[!] Notice: sparse-v1 file (%zu B) is not smaller than raw (%zu B) due to container metadata.\n",
+                   stats.file_size, stats.memory_size);
+        }
+        printf("[+] Wrote %s (format=sparse-v1)\n", out_path);
+        return 0;
+    }
+
+    fprintf(stderr, "[-] unsupported pack output format: %d\n", (int)format);
+    return 1;
+}
+
+int memllvm_pack_pe_buffer_ex(const uint8_t *pe_data, size_t pe_size,
+                              const char *out_path, const char *display_name,
+                              const MemllvmPackOptions *opts) {
+    MemllvmPackFormat format = opts ? opts->format : MEMLLVM_PACK_FORMAT_RAW;
     const char *in_path = display_name ? display_name : "<memory>";
     if (!pe_data || pe_size == 0 || !out_path) return 1;
 
@@ -667,25 +732,12 @@ int memllvm_pack_pe_buffer(const uint8_t *pe_data, size_t pe_size,
                      (has_rsrc_info && rsrc_size > 0));
 
     if (!need_stub) {
-        FILE *out = fopen(out_path, "wb");
-        if (!out) {
-            fprintf(stderr, "[-] cannot open output file: %s\n", out_path);
-            free(relocs);
-            free(flat_buf);
-            free(pe.sections);
-            return 1;
-        }
-        fwrite(flat_buf, 1, total_size, out);
-        fclose(out);
-
         printf("[+] Stub omitted (zero relocs, entry at 0x0, no dynamic descriptors)\n");
-        printf("[+] Wrote %s (%u bytes, %.2f KB)\n",
-               out_path, total_size, (double)total_size / 1024.0);
-
+        int rc = write_flat_image_output(flat_buf, total_size, 0, out_path, format);
         free(relocs);
         free(flat_buf);
         free(pe.sections);
-        return 0;
+        return rc;
     }
 
     if (total_size < 5) {
@@ -713,7 +765,6 @@ int memllvm_pack_pe_buffer(const uint8_t *pe_data, size_t pe_size,
     }
 
     uint32_t stub_offset = (total_size + 15u) & ~15u;
-    uint32_t pad_len = stub_offset - total_size;
 
     ByteVec stub = {0};
     build_stub(&stub, stub_offset, orig_base, entry_offset, (uint32_t)num_relocs, 0, orig5,
@@ -730,9 +781,10 @@ int memllvm_pack_pe_buffer(const uint8_t *pe_data, size_t pe_size,
     flat_buf[0] = 0xE9;
     write_u32(flat_buf, 1, stub_offset - 5u);
 
-    FILE *out = fopen(out_path, "wb");
-    if (!out) {
-        fprintf(stderr, "[-] cannot open output file: %s\n", out_path);
+    size_t final_size = (size_t)stub_offset + stub.len + packed_relocs.len;
+    uint8_t *final_buf = (uint8_t *)calloc(final_size ? final_size : 1, 1);
+    if (!final_buf) {
+        fprintf(stderr, "[-] out of memory allocating final flat image (%zu bytes)\n", final_size);
         free(packed_relocs.data);
         free(stub.data);
         free(relocs);
@@ -741,49 +793,104 @@ int memllvm_pack_pe_buffer(const uint8_t *pe_data, size_t pe_size,
         return 1;
     }
 
-    fwrite(flat_buf, 1, total_size, out);
-    for (uint32_t i = 0; i < pad_len; ++i) fputc(0, out);
-    fwrite(stub.data, 1, stub.len, out);
-    if (packed_relocs.len > 0) fwrite(packed_relocs.data, 1, packed_relocs.len, out);
-    fclose(out);
+    memcpy(final_buf, flat_buf, total_size);
+    /* pad_len bytes between total_size and stub_offset are already zero from calloc */
+    memcpy(final_buf + stub_offset, stub.data, stub.len);
+    if (packed_relocs.len > 0) {
+        memcpy(final_buf + stub_offset + stub.len, packed_relocs.data, packed_relocs.len);
+    }
 
-    size_t final_size = (size_t)stub_offset + stub.len + packed_relocs.len;
     printf("[+] Stub at 0x%X, ULEB128 reloc table at 0x%X (%zu bytes for %zu relocs)\n",
            stub_offset, reloc_table_offset, packed_relocs.len, num_relocs);
-    printf("[+] Wrote %s (%zu bytes, %.2f KB)\n",
-           out_path, final_size, (double)final_size / 1024.0);
+    int rc = write_flat_image_output(final_buf, final_size, 0, out_path, format);
 
+    free(final_buf);
     free(packed_relocs.data);
     free(stub.data);
     free(relocs);
     free(flat_buf);
     free(pe.sections);
-    return 0;
+    return rc;
 }
 
-int memllvm_pack_pe_file(const char *in_path, const char *out_path) {
+int memllvm_pack_pe_buffer(const uint8_t *pe_data, size_t pe_size,
+                           const char *out_path, const char *display_name) {
+    MemllvmPackOptions opts;
+    opts.format = MEMLLVM_PACK_FORMAT_RAW;
+    return memllvm_pack_pe_buffer_ex(pe_data, pe_size, out_path, display_name, &opts);
+}
+
+int memllvm_pack_pe_file_ex(const char *in_path, const char *out_path,
+                            const MemllvmPackOptions *opts) {
     size_t pe_size = 0;
     uint8_t *pe_data = read_entire_file(in_path, &pe_size);
     if (!pe_data) return 1;
-    int rc = memllvm_pack_pe_buffer(pe_data, pe_size, out_path, in_path);
+    int rc = memllvm_pack_pe_buffer_ex(pe_data, pe_size, out_path, in_path, opts);
     free(pe_data);
     return rc;
 }
 
+int memllvm_pack_pe_file(const char *in_path, const char *out_path) {
+    MemllvmPackOptions opts;
+    opts.format = MEMLLVM_PACK_FORMAT_RAW;
+    return memllvm_pack_pe_file_ex(in_path, out_path, &opts);
+}
+
 #ifndef MEMLLVM_PACK_AS_LIB
+static int parse_pack_format(const char *val, MemllvmPackFormat *out_fmt) {
+    if (_stricmp(val, "raw") == 0) {
+        *out_fmt = MEMLLVM_PACK_FORMAT_RAW;
+        return 1;
+    }
+    if (_stricmp(val, "sparse-v1") == 0) {
+        *out_fmt = MEMLLVM_PACK_FORMAT_SPARSE_V1;
+        return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 3) {
-        printf("usage: memllvm_pack <input.exe> <output.bin>\n");
+    MemllvmPackOptions opts;
+    opts.format = MEMLLVM_PACK_FORMAT_RAW;
+    const char *pos[2] = { NULL, NULL };
+    int pos_count = 0;
+
+    for (int i = 1; i < argc; ++i) {
+        if (_strnicmp(argv[i], "--format=", 9) == 0) {
+            if (!parse_pack_format(argv[i] + 9, &opts.format)) {
+                fprintf(stderr, "[-] invalid --format value '%s' (expected raw or sparse-v1)\n",
+                        argv[i] + 9);
+                return 2;
+            }
+        } else if (_stricmp(argv[i], "--format") == 0 && i + 1 < argc) {
+            if (!parse_pack_format(argv[++i], &opts.format)) {
+                fprintf(stderr, "[-] invalid --format value '%s' (expected raw or sparse-v1)\n",
+                        argv[i]);
+                return 2;
+            }
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "[-] unknown option: %s\n", argv[i]);
+            return 2;
+        } else if (pos_count < 2) {
+            pos[pos_count++] = argv[i];
+        } else {
+            pos_count++;
+        }
+    }
+
+    if (pos_count != 2) {
+        printf("usage: memllvm_pack [--format=raw|sparse-v1] <input.exe> <output.bin|.mbin>\n");
         return 2;
     }
 
-    const char *in_path = argv[1];
-    const char *out_path = argv[2];
-    if (ends_with_ci(in_path, ".bin") && ends_with_ci(out_path, ".exe")) {
-        in_path = argv[2];
-        out_path = argv[1];
+    const char *in_path = pos[0];
+    const char *out_path = pos[1];
+    if ((ends_with_ci(in_path, ".bin") || ends_with_ci(in_path, ".mbin")) &&
+        ends_with_ci(out_path, ".exe")) {
+        in_path = pos[1];
+        out_path = pos[0];
     }
 
-    return memllvm_pack_pe_file(in_path, out_path);
+    return memllvm_pack_pe_file_ex(in_path, out_path, &opts);
 }
 #endif

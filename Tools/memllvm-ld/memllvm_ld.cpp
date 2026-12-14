@@ -11,13 +11,23 @@
 #include "lld/Common/Driver.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Analysis/CGSCCPassManager.h"
+#include "llvm/Analysis/LoopAnalysisManager.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Bitcode/BitcodeReader.h"
+#include "llvm/Config/llvm-config.h"
+#include "llvm/IR/Attributes.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/ModuleSummaryIndex.h"
+#include "llvm/IR/PassManager.h"
+#include "llvm/IR/Verifier.h"
 #include "llvm/LTO/Config.h"
 #include "llvm/LTO/LTOBackend.h"
+#include "llvm/MC/TargetRegistry.h"
 #include "llvm/Object/IRObjectFile.h"
+#include "llvm/Passes/PassBuilder.h"
+#include "llvm/Passes/StandardInstrumentations.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/InitLLVM.h"
@@ -26,6 +36,8 @@
 #include "llvm/Support/StringSaver.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Target/TargetMachine.h"
+#include "llvm/TargetParser/SubtargetFeature.h"
 
 #include "MemLLVM.h"
 #include "../memllvm_pack_lib.h"
@@ -37,6 +49,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
@@ -54,14 +67,15 @@ static bool endsWithCI(llvm::StringRef s, llvm::StringRef suffix) {
   return s.ends_with_insensitive(suffix);
 }
 
-static std::string replaceExtWithBin(llvm::StringRef path) {
+static std::string replaceExtWithFormat(llvm::StringRef path, MemllvmPackFormat fmt) {
+  llvm::StringRef ext = (fmt == MEMLLVM_PACK_FORMAT_SPARSE_V1) ? ".mbin" : ".bin";
   if (endsWithCI(path, ".exe") || endsWithCI(path, ".dll")) {
-    return (path.drop_back(4) + ".bin").str();
+    return (path.drop_back(4) + ext).str();
   }
-  if (endsWithCI(path, ".bin")) {
+  if (endsWithCI(path, ext)) {
     return path.str();
   }
-  return (path + ".bin").str();
+  return (path + ext).str();
 }
 
 static std::string normalizePathKey(llvm::StringRef p) {
@@ -174,11 +188,168 @@ static std::string ensureSessionSeed(const std::string &cacheDir, const std::str
   return seedStr;
 }
 
+enum class ThinLTOOptMode {
+  O2 = 0,
+  Os = 1,
+  Oz = 2,
+};
+
+struct ThinLTOPolicy {
+  ThinLTOOptMode OptMode = ThinLTOOptMode::O2;
+  memllvm::CleanupMode Cleanup = memllvm::CleanupMode::None;
+};
+
+static const char *optModeName(ThinLTOOptMode M) {
+  switch (M) {
+  case ThinLTOOptMode::O2: return "O2";
+  case ThinLTOOptMode::Os: return "Os";
+  case ThinLTOOptMode::Oz: return "Oz";
+  }
+  return "O2";
+}
+
+static const char *cleanupModeName(memllvm::CleanupMode C) {
+  switch (C) {
+  case memllvm::CleanupMode::None: return "none";
+  case memllvm::CleanupMode::Safe: return "safe";
+  }
+  return "none";
+}
+
+static bool parseOptMode(llvm::StringRef Val, ThinLTOOptMode &Out) {
+  if (Val.equals_insensitive("O2")) {
+    Out = ThinLTOOptMode::O2;
+    return true;
+  }
+  if (Val.equals_insensitive("Os")) {
+    Out = ThinLTOOptMode::Os;
+    return true;
+  }
+  if (Val.equals_insensitive("Oz")) {
+    Out = ThinLTOOptMode::Oz;
+    return true;
+  }
+  return false;
+}
+
+static bool parseCleanupMode(llvm::StringRef Val, memllvm::CleanupMode &Out) {
+  if (Val.equals_insensitive("none")) {
+    Out = memllvm::CleanupMode::None;
+    return true;
+  }
+  if (Val.equals_insensitive("safe")) {
+    Out = memllvm::CleanupMode::Safe;
+    return true;
+  }
+  return false;
+}
+
+static void applyNoJumpTablesAttr(llvm::Module &Mod) {
+  for (llvm::Function &F : Mod) {
+    if (!F.isDeclaration()) {
+      F.addFnAttr("no-jump-tables", "true");
+    }
+  }
+}
+
+static void applyPostPipelineSizeAttrs(llvm::Module &Mod, ThinLTOOptMode Mode) {
+  if (Mode == ThinLTOOptMode::O2) return;
+  for (llvm::Function &F : Mod) {
+    if (F.isDeclaration() || F.hasFnAttribute(llvm::Attribute::OptimizeNone)) {
+      continue;
+    }
+    if (Mode == ThinLTOOptMode::Os) {
+      if (!F.hasFnAttribute(llvm::Attribute::MinSize)) {
+        F.addFnAttr(llvm::Attribute::OptimizeForSize);
+      }
+    } else if (Mode == ThinLTOOptMode::Oz) {
+      F.addFnAttr(llvm::Attribute::OptimizeForSize);
+      F.addFnAttr(llvm::Attribute::MinSize);
+    }
+  }
+}
+
+static bool runThinLTOSizeOptPipeline(
+    llvm::Module &Mod,
+    const llvm::lto::Config &Conf,
+    ThinLTOOptMode OptMode,
+    const llvm::ModuleSummaryIndex *ImportSummary) {
+  const llvm::Triple &TheTriple = Mod.getTargetTriple();
+  std::string ErrMsg;
+  const llvm::Target *TheTarget = llvm::TargetRegistry::lookupTarget(TheTriple, ErrMsg);
+  if (!TheTarget) {
+    llvm::errs() << "[-] memllvm-ld: failed to lookup target for ThinLTO size opt: "
+                 << ErrMsg << "\n";
+    return false;
+  }
+
+  llvm::SubtargetFeatures Features;
+  Features.getDefaultSubtargetFeatures(TheTriple);
+  for (const std::string &Attr : Conf.MAttrs) {
+    Features.AddFeature(Attr);
+  }
+
+  llvm::TargetOptions TargetOpts = Conf.Options;
+  if (TargetOpts.MCOptions.ABIName.empty()) {
+    TargetOpts.MCOptions.ABIName = Mod.getTargetABIFromMD();
+  }
+
+  std::unique_ptr<llvm::TargetMachine> TM(TheTarget->createTargetMachine(
+      TheTriple, Conf.CPU, Features.getString(), TargetOpts,
+      Conf.RelocModel, Mod.getCodeModel(), Conf.CGOptLevel));
+  if (!TM) {
+    llvm::errs() << "[-] memllvm-ld: failed to create TargetMachine for ThinLTO size opt\n";
+    return false;
+  }
+  if (std::optional<uint64_t> LargeDataThreshold = Mod.getLargeDataThreshold()) {
+    TM->setLargeDataThreshold(*LargeDataThreshold);
+  }
+
+  llvm::LoopAnalysisManager LAM;
+  llvm::FunctionAnalysisManager FAM;
+  llvm::CGSCCAnalysisManager CGAM;
+  llvm::ModuleAnalysisManager MAM;
+
+  llvm::PassInstrumentationCallbacks PIC;
+  llvm::StandardInstrumentations SI(Mod.getContext(), Conf.DebugPassManager,
+                                    Conf.VerifyEach);
+  SI.registerCallbacks(PIC, &MAM);
+  llvm::PassBuilder PB(TM.get(), Conf.PTO, std::nullopt, &PIC);
+
+  llvm::TargetLibraryInfoImpl TLII(TM->getTargetTriple(), TM->Options.VecLib);
+  if (Conf.Freestanding) {
+    TLII.disableAllFunctions();
+  }
+  FAM.registerPass([&] { return llvm::TargetLibraryAnalysis(TLII); });
+
+  PB.registerModuleAnalyses(MAM);
+  PB.registerCGSCCAnalyses(CGAM);
+  PB.registerFunctionAnalyses(FAM);
+  PB.registerLoopAnalyses(LAM);
+  PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+
+  llvm::OptimizationLevel OL = (OptMode == ThinLTOOptMode::Oz)
+                                   ? llvm::OptimizationLevel::Oz
+                                   : llvm::OptimizationLevel::Os;
+
+  llvm::ModulePassManager MPM;
+  if (!Conf.DisableVerify) {
+    MPM.addPass(llvm::VerifierPass());
+  }
+  MPM.addPass(PB.buildThinLTODefaultPipeline(OL, ImportSummary));
+  if (!Conf.DisableVerify) {
+    MPM.addPass(llvm::VerifierPass());
+  }
+  MPM.run(Mod, MAM);
+  return true;
+}
+
 static bool runInProcessThinLTOBackend(
     const std::string &bcPath,
     const std::string &indexPath,
     const std::string &outObjPath,
-    unsigned taskId) {
+    unsigned taskId,
+    const ThinLTOPolicy &Policy) {
   llvm::LLVMContext Ctx;
 
   auto BufOrErr = llvm::MemoryBuffer::getFile(bcPath);
@@ -269,16 +440,6 @@ static bool runInProcessThinLTOBackend(
   Conf.RelocModel = llvm::Reloc::PIC_;
   Conf.Options.FunctionSections = true;
   Conf.Options.DataSections = true;
-  Conf.PostOptModuleHook = [](unsigned, const llvm::Module &ConstMod) -> bool {
-    auto &Mod = const_cast<llvm::Module &>(ConstMod);
-    for (llvm::Function &F : Mod) {
-      if (!F.isDeclaration()) {
-        F.addFnAttr("no-jump-tables", "true");
-      }
-    }
-    memllvm::runFullPipeline(Mod);
-    return true;
-  };
 
   std::string TmpOut = outObjPath + ".tmp." + std::to_string(taskId);
   auto AddStream = [&](size_t, const llvm::Twine &)
@@ -291,13 +452,75 @@ static bool runInProcessThinLTOBackend(
     return std::make_unique<llvm::CachedFileStream>(std::move(OS), TmpOut);
   };
 
-  if (llvm::Error E = llvm::lto::thinBackend(
-          Conf, taskId, AddStream, *M, *CombinedIndex, ImportList, *DefinedGlobalsPtr,
-          nullptr, /*CodeGenOnly=*/false)) {
-    llvm::errs() << "[-] memllvm-ld: thinBackend failed for " << bcPath << ": "
-                 << llvm::toString(std::move(E)) << "\n";
-    llvm::sys::fs::remove(TmpOut);
-    return false;
+  if (Policy.OptMode == ThinLTOOptMode::O2) {
+    Conf.PostImportModuleHook = [](unsigned, const llvm::Module &ConstMod) -> bool {
+      auto &Mod = const_cast<llvm::Module &>(ConstMod);
+      applyNoJumpTablesAttr(Mod);
+      return true;
+    };
+    Conf.PostOptModuleHook = [Policy](unsigned, const llvm::Module &ConstMod) -> bool {
+      auto &Mod = const_cast<llvm::Module &>(ConstMod);
+      applyNoJumpTablesAttr(Mod);
+      memllvm::runFullPipeline(Mod, Policy.Cleanup);
+      applyNoJumpTablesAttr(Mod);
+      return true;
+    };
+
+    if (llvm::Error E = llvm::lto::thinBackend(
+            Conf, taskId, AddStream, *M, *CombinedIndex, ImportList, *DefinedGlobalsPtr,
+            nullptr, /*CodeGenOnly=*/false)) {
+      llvm::errs() << "[-] memllvm-ld: thinBackend failed for " << bcPath << ": "
+                   << llvm::toString(std::move(E)) << "\n";
+      llvm::sys::fs::remove(TmpOut);
+      return false;
+    }
+  } else {
+    // Phase 1: Run native ThinLTO promotion, dead-symbol dropping,
+    // internalization, and cross-module importing, stopping right before opt().
+    bool StoppedPostImport = false;
+    Conf.PostImportModuleHook = [&](unsigned, const llvm::Module &) -> bool {
+      StoppedPostImport = true;
+      return false;
+    };
+
+    if (llvm::Error E = llvm::lto::thinBackend(
+            Conf, taskId, AddStream, *M, *CombinedIndex, ImportList, *DefinedGlobalsPtr,
+            nullptr, /*CodeGenOnly=*/false)) {
+      llvm::errs() << "[-] memllvm-ld: thinBackend import phase failed for " << bcPath << ": "
+                   << llvm::toString(std::move(E)) << "\n";
+      llvm::sys::fs::remove(TmpOut);
+      return false;
+    }
+    if (!StoppedPostImport) {
+      llvm::errs() << "[-] memllvm-ld: unexpected thinBackend early exit before import hook for "
+                   << bcPath << "\n";
+      llvm::sys::fs::remove(TmpOut);
+      return false;
+    }
+
+    // Phase 2: Run genuine ThinLTO Os/Oz middle-end pipeline with real
+    // ImportSummary, followed by MemLLVM passes (+ optional safe cleanup).
+    applyNoJumpTablesAttr(*M);
+    if (!runThinLTOSizeOptPipeline(*M, Conf, Policy.OptMode, CombinedIndex.get())) {
+      llvm::sys::fs::remove(TmpOut);
+      return false;
+    }
+    applyNoJumpTablesAttr(*M);
+    memllvm::runFullPipeline(*M, Policy.Cleanup);
+    applyNoJumpTablesAttr(*M);
+    applyPostPipelineSizeAttrs(*M, Policy.OptMode);
+
+    // Phase 3: Run native ThinLTO codegen only on the transformed module.
+    Conf.PostImportModuleHook = nullptr;
+    Conf.PostOptModuleHook = nullptr;
+    if (llvm::Error E = llvm::lto::thinBackend(
+            Conf, taskId, AddStream, *M, *CombinedIndex, ImportList, *DefinedGlobalsPtr,
+            nullptr, /*CodeGenOnly=*/true)) {
+      llvm::errs() << "[-] memllvm-ld: thinBackend codegen failed for " << bcPath << ": "
+                   << llvm::toString(std::move(E)) << "\n";
+      llvm::sys::fs::remove(TmpOut);
+      return false;
+    }
   }
 
   std::error_code EC = llvm::sys::fs::rename(TmpOut, outObjPath);
@@ -332,6 +555,10 @@ int main(int argc, char **argv) {
   std::string CacheDir;
   std::string ExplicitSeed;
   std::string StringEncryptVal;
+  ThinLTOPolicy Policy;
+  MemllvmPackOptions PackOpts{};
+  PackOpts.format = MEMLLVM_PACK_FORMAT_RAW;
+  bool ExplicitOptOrCleanup = false;
   bool KeepPe = false;
   bool NoPack = false;
   std::vector<std::string> OwnedArgs;
@@ -355,6 +582,39 @@ int main(int argc, char **argv) {
     }
     if (startsWithCI(Arg, "/memllvm-string-encrypt:") || startsWithCI(Arg, "-memllvm-string-encrypt:")) {
       StringEncryptVal = Arg.substr(24).str();
+      continue;
+    }
+    if (startsWithCI(Arg, "/memllvm-opt:") || startsWithCI(Arg, "-memllvm-opt:")) {
+      llvm::StringRef Val = Arg.substr(13);
+      if (!parseOptMode(Val, Policy.OptMode)) {
+        llvm::errs() << "[-] memllvm-ld: invalid /memllvm-opt value '" << Val
+                     << "' (expected O2, Os, or Oz)\n";
+        return 1;
+      }
+      ExplicitOptOrCleanup = true;
+      continue;
+    }
+    if (startsWithCI(Arg, "/memllvm-cleanup:") || startsWithCI(Arg, "-memllvm-cleanup:")) {
+      llvm::StringRef Val = Arg.substr(17);
+      if (!parseCleanupMode(Val, Policy.Cleanup)) {
+        llvm::errs() << "[-] memllvm-ld: invalid /memllvm-cleanup value '" << Val
+                     << "' (expected none or safe)\n";
+        return 1;
+      }
+      ExplicitOptOrCleanup = true;
+      continue;
+    }
+    if (startsWithCI(Arg, "/memllvm-format:") || startsWithCI(Arg, "-memllvm-format:")) {
+      llvm::StringRef Val = Arg.substr(16);
+      if (Val.equals_insensitive("raw")) {
+        PackOpts.format = MEMLLVM_PACK_FORMAT_RAW;
+      } else if (Val.equals_insensitive("sparse-v1")) {
+        PackOpts.format = MEMLLVM_PACK_FORMAT_SPARSE_V1;
+      } else {
+        llvm::errs() << "[-] memllvm-ld: invalid /memllvm-format value '" << Val
+                     << "' (expected raw or sparse-v1)\n";
+        return 1;
+      }
       continue;
     }
     if (Arg.equals_insensitive("/memllvm-keep-pe") || Arg.equals_insensitive("-memllvm-keep-pe")) {
@@ -381,9 +641,9 @@ int main(int argc, char **argv) {
   if (!ExplicitBinOut.empty()) {
     FinalBinPath = ExplicitBinOut;
   } else if (!LinkOutPath.empty()) {
-    FinalBinPath = replaceExtWithBin(LinkOutPath);
+    FinalBinPath = replaceExtWithFormat(LinkOutPath, PackOpts.format);
   } else {
-    FinalBinPath = "a.bin";
+    FinalBinPath = (PackOpts.format == MEMLLVM_PACK_FORMAT_SPARSE_V1) ? "a.mbin" : "a.bin";
   }
 
   // Detect any ThinLTO Bitcode input files
@@ -485,12 +745,17 @@ int main(int argc, char **argv) {
       h = fnv1aUpdate(h, (*IdxBuf)->getBufferStart(), (*IdxBuf)->getBufferSize());
       h = fnv1aStr(h, SessionSeed);
       h = fnv1aStr(h, StrEncEnv);
-      h = fnv1aStr(h, "memllvm_v2_thinlto");
+      h = fnv1aStr(h, std::string("opt=") + optModeName(Policy.OptMode));
+      h = fnv1aStr(h, std::string("cleanup=") + cleanupModeName(Policy.Cleanup));
+      h = fnv1aStr(h, std::string("cg=default"));
+      h = fnv1aStr(h, std::string("llvm=") + LLVM_VERSION_STRING);
+      h = fnv1aStr(h, "memllvm_v3_thinlto");
 
       std::string nativeObj = CacheDir + "\\" + hexU64(h) + ".obj";
       bool hit = llvm::sys::fs::exists(nativeObj);
       if (!hit) {
-        if (!runInProcessThinLTOBackend(bcPath, indexPath, nativeObj, static_cast<unsigned>(idx))) {
+        if (!runInProcessThinLTOBackend(bcPath, indexPath, nativeObj,
+                                        static_cast<unsigned>(idx), Policy)) {
           AnyFailed.store(true);
           return;
         }
@@ -526,7 +791,9 @@ int main(int argc, char **argv) {
 
     if (AnyFailed.load()) return 1;
 
-    llvm::outs() << "[memllvm-ld] ThinLTO: " << LiveBCs.size() << "/" << BitcodeInputs.size()
+    llvm::outs() << "[memllvm-ld] ThinLTO (opt=" << optModeName(Policy.OptMode)
+                 << ", cg=default, cleanup=" << cleanupModeName(Policy.Cleanup)
+                 << "): " << LiveBCs.size() << "/" << BitcodeInputs.size()
                  << " live module(s), cache " << CacheHits << " hit / " << CacheMisses << " miss\n";
 
     // 4. Rewrite OwnedArgs: swap live bitcode inputs for native cached .obj, drop dead bitcode inputs
@@ -546,6 +813,11 @@ int main(int argc, char **argv) {
       }
     }
     OwnedArgs = std::move(FinalArgs);
+  } else if (ExplicitOptOrCleanup) {
+    llvm::outs() << "[memllvm-ld] Notice: no ThinLTO bitcode inputs detected; "
+                 << "/memllvm-opt:" << optModeName(Policy.OptMode)
+                 << " and /memllvm-cleanup:" << cleanupModeName(Policy.Cleanup)
+                 << " do not re-optimize native COFF objects.\n";
   }
 
   // If /memllvm-no-pack is set, act as a direct lld-link passthrough
@@ -597,11 +869,12 @@ int main(int argc, char **argv) {
   }
 
   const auto &Buf = *BufOrErr.get();
-  int PackRc = memllvm_pack_pe_buffer(
+  int PackRc = memllvm_pack_pe_buffer_ex(
       reinterpret_cast<const uint8_t *>(Buf.getBufferStart()),
       Buf.getBufferSize(),
       FinalBinPath.c_str(),
-      FinalBinPath.c_str());
+      FinalBinPath.c_str(),
+      &PackOpts);
 
   BufOrErr->reset();
   if (DeleteTempPe) {

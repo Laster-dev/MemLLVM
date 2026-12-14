@@ -58,6 +58,14 @@ public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &MAM);
 };
 
+enum class CleanupMode {
+  None = 0,
+  Safe = 1,
+};
+
+void addMemLLVMPipeline(llvm::ModulePassManager &MPM,
+                        CleanupMode Cleanup = CleanupMode::None);
+void runFullPipeline(llvm::Module &M, CleanupMode Cleanup);
 void runFullPipeline(llvm::Module &M);
 
 } // namespace memllvm

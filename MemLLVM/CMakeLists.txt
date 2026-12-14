@@ -26,7 +26,7 @@ target_include_directories(MemLLVM PRIVATE
 target_compile_definitions(MemLLVM PRIVATE ${LLVM_DEFINITIONS})
 
 if (COMMAND llvm_map_components_to_libnames)
-  llvm_map_components_to_libnames(MEM_LLVM_LIBS Core Analysis Passes TransformUtils Support Linker BitReader)
+  llvm_map_components_to_libnames(MEM_LLVM_LIBS Core Analysis Passes TransformUtils ScalarOpts InstCombine IPO Support Linker BitReader)
   target_link_libraries(MemLLVM PRIVATE ${MEM_LLVM_LIBS})
 endif()
 

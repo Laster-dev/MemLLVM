@@ -129,7 +129,9 @@ private:
     HANDLE hThread = nullptr;
     DWORD m_threadId = 0;
     LPVOID m_pPayloadMemory = nullptr;
+    size_t m_payloadFileSize = 0;
     size_t m_payloadSize = 0;
+    size_t m_payloadEntryOffset = 0;
     std::atomic<bool> m_isRunning{ false };
 
     // 管道句柄与 CRT 文件描述符重定向 (STDOUT / STDERR)
