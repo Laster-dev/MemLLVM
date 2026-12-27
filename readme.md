@@ -21,7 +21,7 @@
 
 ## 🌟 Overview
 
-**MemLLVM 2.0** is a **ThinLTO + embedded `lld-link` unified compiler driver (`memllvm-ld.exe`)** paired with a freestanding C/C++ runtime (`ltl.lib`), tailored for Windows `clang-cl`. Instead of wrapping executables in a reflective PE loader or OS emulator, MemLLVM transforms LLVM IR at link time to strip native PE loader assumptions (IAT, `.reloc` directories, OS TLS slots, section alignment), emitting a **single contiguous, self-relocating flat binary (`.bin`) directly from memory with zero intermediate `.exe` on disk**:
+**MemLLVM 2.0** is a **ThinLTO + embedded `lld-link` unified compiler driver (`memllvm-ld.exe`)** paired with a freestanding C/C++ runtime (`ltl.lib`), tailored for Windows `clang-cl`. Instead of wrapping executables in a reflective PE loader or OS emulator, MemLLVM transforms LLVM IR at link time to strip native PE loader assumptions (IAT, `.reloc` directories, OS TLS slots, section alignment), emitting a **single contiguous, self-relocating flat binary (`.bin`)**. The packing path never writes an intermediate `.exe`; VS projects and `/memllvm-keep-pe` additionally link a separately aligned runnable `.exe`:
 
 ```cpp
 typedef void (*ShellcodeEntry)();
@@ -64,18 +64,19 @@ clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
   /I"%MEMLLVM_DIR%\include" /I"%MEMLLVM_DIR%\ltl\include" ^
   main.cpp /Fo:main.obj
 
-:: 2. Run ThinLTO incremental cache, MemLLVM IR passes, COFF link & zero-.exe .bin emission in one step
+:: 2. Run ThinLTO incremental cache, MemLLVM IR passes, COFF link & .bin emission in one step
+::    PE alignment is chosen automatically (16/16 for packing, 4096/512 for runnable exe)
 "%MEMLLVM_DIR%\Tools\memllvm-ld.exe" /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF ^
-  /ALIGN:16 /FILEALIGN:16 /MERGE:.rdata=.text ^
+  /MERGE:.rdata=.text ^
   /LIBPATH:"%MEMLLVM_DIR%\lib" /LIBPATH:"%MEMLLVM_DIR%\ltl" ^
   /memllvm-out:main.bin /memllvm-lto-cache:.lto_cache ^
-  main.obj ltl.lib kernel32.lib user32.lib
+  main.obj ltl.lib
 
 :: 3. Execute with bundled loader
 "%MEMLLVM_DIR%\Tools\scloader_cli.exe" main.bin
 ```
 
-> Pass `/memllvm-keep-pe` to also keep the intermediate PE `.exe` for `dumpbin`/disassembly debugging; pass `/memllvm-string-encrypt:0` for minimal footprint (a Win32 `MessageBoxW` payload compiles down to **572 bytes**).
+> Pass `/memllvm-keep-pe` to also emit a standard 4096/512-aligned runnable `.exe` next to the tiny `.bin` (the pack PE stays 16-byte aligned); VS projects enable this by default. Pass `/memllvm-string-encrypt:0` for minimal footprint (a Win32 `MessageBoxW` payload compiles down to **572 bytes**).
 
 </details>
 
@@ -89,10 +90,10 @@ clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
    * **MemLLVM Flat Binary (Console C++20)**
    * **MemLLVM Flat Binary (Win32 GUI)**
 5. Build or press **F5 / Ctrl+F5** directly! Open **Project Properties -> Configuration Properties -> MemLLVM** ([`vs/MemLLVM.xml`](vs/MemLLVM.xml)) to configure all MemLLVM 2.0 options visually:
-   * **Enable MemLLVM 2.0 ThinLTO Pipeline (`MemLLVMUseLTO`)**: Enabled by default (`memllvm-ld.exe` zero-plugin direct `.bin`); set to `No` for v1.x per-TU plugin fallback
+   * **Enable MemLLVM 2.0 ThinLTO Pipeline (`MemLLVMUseLTO`)**: Enabled by default (`memllvm-ld.exe` plugin-free `.bin`); set to `No` for v1.x per-TU plugin mode (still linked/packed by `memllvm-ld.exe` with a runnable exe)
    * **String Encryption Level (`MemLLVMStringEncrypt`)**: Off / Smart / Force All
    * **API Polymorphic Hash Seed (`MemLLVMHashSeed`)** & **Verbose Build Logging (`MemLLVMVerbose`)**
-   * **Keep Intermediate PE (`MemLLVMKeepPE`)** & **Disable `.bin` Auto-Packing (`MemLLVMNoPack`)**
+   * **Emit Runnable `.exe` (`MemLLVMKeepPE`, default on; off = `.bin` only)** & **Disable `.bin` Auto-Packing (`MemLLVMNoPack`)**
    * **ThinLTO Incremental Cache Dir (`MemLLVMLtoCacheDir`)**, **Flat Binary Output Path (`MemLLVMFlatBinPath`)**, and custom toolchain paths (`MemLLVMLdExe`, etc.)
 
 <details>
@@ -174,13 +175,13 @@ Run `examples\build_all.bat` (or `powershell -File examples\build_all.ps1`) to b
 | Project | Scale / Language | Flat Binary Size | Highlights |
 | :--- | :--- | :---: | :--- |
 | **[WinMine](examples/winmine/)** | Pure C / Win32 | **1.02 MB** | Full encrypted `.rsrc` tree (`DialogBoxParamW`, `LoadMenuW`, bitmaps, icons, accelerators, `LoadStringW`) |
-| **[SQLite3 CLI](examples/sqlite/)** | C / SQLite 3.45 | **203 KB** | Interactive SQL REPL, pipe & console stdio |
+| **[SQLite3 CLI](examples/sqlite/)** | C / SQLite 3.45 | **202 KB** | Interactive SQL REPL, pipe & console stdio |
 | **[DOOM](examples/doom/)** | Pure C (83 files) | **614 KB** | Software 3D rasterizer, keyboard input, audio mixer, `doom1.wad` streaming |
-| **[Dear ImGui](examples/imgui/)** | C++17 | **825 KB** | Hardware-accelerated DirectX 11 / DXGI, multi-window docking |
+| **[Dear ImGui](examples/imgui/)** | C++17 | **829 KB** | Hardware-accelerated DirectX 11 / DXGI, multi-window docking |
 | **[Box2D 3.0](examples/box2d/)** | Pure C (45 files) | **562 KB** | 2D rigid body physics + Win32 GDI rendering |
 | **[CHIP-8 VM](examples/chip8/)** | C++20 | **47 KB** | 35-opcode CPU emulator, timers, sound, *Pong*/*Tetris* |
 | **[Mimikatz 2.2.0](examples/mimikatz/)** | Complex C (114 TUs) | **1.20 MB** | Cross-TU tentative defs, ordinal imports, dual-CRT pipe I/O |
-| **[Mock CLI](examples/mock_cli/)** | Minimal C | **4.6 KB** | Full-duplex stdio pipe & argument diagnostics |
+| **[Mock CLI](examples/mock_cli/)** | Minimal C | **4.1 KB** | Full-duplex stdio pipe & argument diagnostics |
 
 </details>
 

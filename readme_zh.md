@@ -21,7 +21,7 @@
 
 ## 🌟 项目简介
 
-**MemLLVM 2.0** 是一个基于 **LLVM ThinLTO + 嵌入式 `lld-link` 统一驱动（`memllvm-ld.exe`）** 与自举运行时（`ltl.lib`）的编译器工具链，专为 Windows `clang-cl` 打造。它不在宿主中套壳或模拟操作系统，而是在 **LLVM IR 链接期** 彻底剥离对 PE 加载器（IAT、`.reloc`、OS TLS 槽位、节区对齐）的依赖，以 **零 `.exe` 落盘** 内存闭环直接输出**单段连续、自重定位的纯扁平机器码镜像（`.bin`）**：
+**MemLLVM 2.0** 是一个基于 **LLVM ThinLTO + 嵌入式 `lld-link` 统一驱动（`memllvm-ld.exe`）** 与自举运行时（`ltl.lib`）的编译器工具链，专为 Windows `clang-cl` 打造。它不在宿主中套壳或模拟操作系统，而是在 **LLVM IR 链接期** 彻底剥离对 PE 加载器（IAT、`.reloc`、OS TLS 槽位、节区对齐）的依赖，直接输出**单段连续、自重定位的纯扁平机器码镜像（`.bin`）**；打包链路不落盘中间 PE，图形化工程与 `/memllvm-keep-pe` 会额外用标准对齐单独链接一份可直接运行的 `.exe`：
 
 ```cpp
 typedef void (*ShellcodeEntry)();
@@ -64,18 +64,19 @@ clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
   /I"%MEMLLVM_DIR%\include" /I"%MEMLLVM_DIR%\ltl\include" ^
   main.cpp /Fo:main.obj
 
-:: 2. 由 memllvm-ld.exe 一步完成 ThinLTO 增量编译、IR Pass、COFF 链接与零 .exe 直出 .bin
+:: 2. 由 memllvm-ld.exe 一步完成 ThinLTO 增量编译、IR Pass、COFF 链接与直出 .bin
+::    对齐参数自动选择（打包 16/16，可运行 exe 4096/512），无需手动传 /ALIGN
 "%MEMLLVM_DIR%\Tools\memllvm-ld.exe" /NODEFAULTLIB /ENTRY:main /OPT:REF /OPT:ICF ^
-  /ALIGN:16 /FILEALIGN:16 /MERGE:.rdata=.text ^
+  /MERGE:.rdata=.text ^
   /LIBPATH:"%MEMLLVM_DIR%\lib" /LIBPATH:"%MEMLLVM_DIR%\ltl" ^
   /memllvm-out:main.bin /memllvm-lto-cache:.lto_cache ^
-  main.obj ltl.lib kernel32.lib user32.lib
+  main.obj ltl.lib
 
 :: 3. 使用自带加载器运行验证
 "%MEMLLVM_DIR%\Tools\scloader_cli.exe" main.bin
 ```
 
-> 调试时如需同时保留中间 PE 文件用于 `dumpbin` / 反汇编，追加 `/memllvm-keep-pe` 即可；如需关闭字符串加密以追求极致体积（如极简 Win32 弹窗低至 **572 字节**），追加 `/memllvm-string-encrypt:0`。
+> 追加 `/memllvm-keep-pe` 可额外生成一份标准 4096/512 对齐、可直接双击运行的同名 `.exe`（打包用 PE 仍保持 16 字节对齐以保证 `.bin` 最小）；VS 工程默认自动开启，可在属性页关闭。如需关闭字符串加密以追求极致体积（如极简 Win32 弹窗低至 **572 字节**），追加 `/memllvm-string-encrypt:0`。
 
 </details>
 
@@ -89,10 +90,10 @@ clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
    * **MemLLVM Flat Binary (Console C++20)**（控制台模板）
    * **MemLLVM Flat Binary (Win32 GUI)**（桌面窗口模板）
 5. 新建后直接编译或按 **F5 / Ctrl+F5** 即可生成并运行 `.bin`！右键项目 -> **属性 -> 配置属性 -> MemLLVM** 即可通过可视化属性页（[`vs/MemLLVM.xml`](vs/MemLLVM.xml)）自由配置所有 MemLLVM 2.0 选项：
-   * **启用 MemLLVM 2.0 ThinLTO 管线 (`MemLLVMUseLTO`)**：默认开启，使用 `memllvm-ld.exe` 零插件直出 `.bin`；关闭则回退 v1.x 插件模式
+   * **启用 MemLLVM 2.0 ThinLTO 管线 (`MemLLVMUseLTO`)**：默认开启，使用 `memllvm-ld.exe` 无插件编译直出 `.bin`；关闭则回退 v1.x 插件模式（同样由 `memllvm-ld.exe` 链接、打包并生成可运行 exe）
    * **字符串加密级别 (`MemLLVMStringEncrypt`)**：关闭 / 智能加密 / 全量强制加密
    * **API 多态哈希种子 (`MemLLVMHashSeed`)** 与 **详细编译日志 (`MemLLVMVerbose`)**
-   * **保留中间 PE 可执行文件 (`MemLLVMKeepPE`)** 与 **禁用 `.bin` 自动打包 (`MemLLVMNoPack`)**
+   * **生成可运行 `.exe` (`MemLLVMKeepPE`)**（默认开启；关闭则仅输出 `.bin`）与 **禁用 `.bin` 自动打包 (`MemLLVMNoPack`)**
    * **ThinLTO 增量缓存目录 (`MemLLVMLtoCacheDir`)**、**扁平镜像输出路径 (`MemLLVMFlatBinPath`)** 与自定义工具链路径（`MemLLVMLdExe` 等）
 
 <details>
@@ -174,13 +175,13 @@ clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
 | 样例工程 | 规模与语言 | 扁平镜像体积 | 验证重点 |
 | :--- | :--- | :---: | :--- |
 | **[经典 Win32 扫雷](examples/winmine/)** | 纯 C / Win32 | **1.02 MB** | 叶子加密 `.rsrc` 树、`DialogBoxParamW`、`LoadMenuW`、位图/图标/快捷键/字串表 |
-| **[官方 SQLite3 CLI](examples/sqlite/)** | C / SQLite 3.45 | **203 KB** | 交互式 SQL REPL、内存建表查询、管道与控制台 I/O |
+| **[官方 SQLite3 CLI](examples/sqlite/)** | C / SQLite 3.45 | **202 KB** | 交互式 SQL REPL、内存建表查询、管道与控制台 I/O |
 | **[经典 DOOM 引擎](examples/doom/)** | 纯 C（83 文件） | **614 KB** | 软件 3D 光栅化、键盘控制、多声道音频混音、`doom1.wad` 读取 |
-| **[Dear ImGui](examples/imgui/)** | C++17 | **825 KB** | DirectX 11 / DXGI 硬件加速渲染、多窗口停靠 |
+| **[Dear ImGui](examples/imgui/)** | C++17 | **829 KB** | DirectX 11 / DXGI 硬件加速渲染、多窗口停靠 |
 | **[Box2D 3.0](examples/box2d/)** | 纯 C（45 文件） | **562 KB** | 2D 刚体物理引擎与 Win32 GDI 矢量渲染 |
 | **[CHIP-8 虚拟机](examples/chip8/)** | C++20 | **47 KB** | 35 条指令仿真器、定时器、蜂鸣音效 |
 | **[Mimikatz 2.2.0](examples/mimikatz/)** | 复杂 C（114 TUs） | **1.20 MB** | 跨 TU Tentative Definitions 合并、序数导入、双 CRT 管道 |
-| **[Mock CLI 诊断桩](examples/mock_cli/)** | 精炼 C | **4.6 KB** | 全双工管道与参数透传诊断 |
+| **[Mock CLI 诊断桩](examples/mock_cli/)** | 精炼 C | **4.1 KB** | 全双工管道与参数透传诊断 |
 
 </details>
 

@@ -17,7 +17,7 @@
 
   <BoolProperty Name="MemLLVMUseLTO"
                 DisplayName="启用 MemLLVM 2.0 ThinLTO 管线 (memllvm-ld)"
-                Description="开启后前端不挂载插件（标准 clang-cl -flto=thin），由 memllvm-ld.exe 在链接期统一执行全程序 ThinLTO 裁剪、增量缓存编译与零 .exe 直出 .bin；设为“否”则回退至 v1.x 单 TU 插件模式。"
+                Description="开启后前端不挂载插件（标准 clang-cl -flto=thin），由 memllvm-ld.exe 在链接期统一执行全程序 ThinLTO 裁剪、增量缓存编译并直出 .bin；设为“否”则回退至 v1.x 单 TU 插件模式（编译阶段挂载插件）。两种模式均自动选择打包/可运行 exe 所需的 PE 对齐。"
                 Category="Pass"
                 Default="true" />
 
@@ -44,15 +44,15 @@
 
   <BoolProperty Name="MemLLVMNoPack"
                 DisplayName="禁用 .bin 扁平镜像自动打包"
-                Description="设为“是”时仅编译链接 PE 可执行文件，不提取位置无关 .bin 镜像。"
+                Description="设为“是”时仅生成可运行 .exe 可执行文件，不提取位置无关 .bin 镜像。"
                 Category="Packing"
                 Default="false" />
 
   <BoolProperty Name="MemLLVMKeepPE"
-                DisplayName="保留中间 PE 可执行文件 (/memllvm-keep-pe)"
-                Description="仅在 MemLLVM 2.0 模式下生效。默认内存闭环零 .exe 落盘；设为“是”时同时保留中间 .exe 便于 dumpbin 或反汇编调试。"
+                DisplayName="生成可运行 .exe (/memllvm-keep-pe)"
+                Description="默认开启：memllvm-ld 在产出紧凑 .bin 的同时，用标准 4096/512 对齐单独链接一份可直接运行的 .exe。设为“否”时仅输出 .bin（适合只需要内存载荷的场景）。"
                 Category="Packing"
-                Default="false" />
+                Default="true" />
 
   <StringProperty Name="MemLLVMLtoCacheDir"
                   DisplayName="ThinLTO 增量缓存目录"

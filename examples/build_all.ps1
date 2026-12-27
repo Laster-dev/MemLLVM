@@ -95,6 +95,8 @@ $ClangCl = Resolve-LlvmTool "clang-cl"
 $LldLink = Resolve-LlvmTool "lld-link"
 $PluginDll = Resolve-PluginDll
 $PackExe = Join-Path $RepoRoot "Tools\memllvm_pack.exe"
+$MemLlvmLd = Join-Path $RepoRoot "Tools\memllvm-ld.exe"
+if (-not (Test-Path $MemLlvmLd)) { throw "Tools\memllvm-ld.exe not found. Build Tools first." }
 if (-not (Test-Path $PackExe)) { throw "Tools\memllvm_pack.exe not found. Build Tools first." }
 $LtlLib = Join-Path $RepoRoot "ltl\ltl.lib"
 $LtlInc = Join-Path $RepoRoot "ltl\include"
@@ -149,15 +151,14 @@ function Invoke-ParallelCompile {
     return ,$objs.ToArray()
 }
 
-function Invoke-PackAndClean {
+function Invoke-FinishExample {
     param(
         [string]$ExePath,
         [string]$BinPath,
         [string[]]$CleanupPaths
     )
-    & $PackExe $ExePath $BinPath | Out-Host
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $BinPath)) {
-        throw "memllvm_pack.exe failed for $ExePath"
+    if (-not (Test-Path $BinPath)) {
+        throw "memllvm-ld did not produce $BinPath"
     }
     foreach ($p in $CleanupPaths) {
         if ($p -and (Test-Path $p)) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
@@ -180,9 +181,9 @@ function Build-Box2D {
     $objs = Invoke-ParallelCompile -Sources $srcs -BaseArgs $flags -ObjDir $objDir
     $exe = Join-Path $dir "box2d_temp.exe"
     $bin = Join-Path $dir "box2d.bin"
-    & $LldLink /subsystem:windows /entry:main /nodefaultlib /safeseh:no /opt:ref /opt:icf /align:4096 /merge:.rdata=.text "/out:$exe" $LtlLib @objs | Out-Host
+    & $MemLlvmLd /subsystem:windows /entry:main /nodefaultlib /safeseh:no /opt:ref /opt:icf /merge:.rdata=.text "/memllvm-out:$bin" /memllvm-keep-pe "/out:$exe" $LtlLib @objs | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "lld-link failed for Box2D" }
-    Invoke-PackAndClean -ExePath $exe -BinPath $bin -CleanupPaths @($exe, $objDir)
+    Invoke-FinishExample -ExePath $exe -BinPath $bin -CleanupPaths @($exe, $objDir)
     return $bin
 }
 
@@ -197,9 +198,9 @@ function Build-Chip8 {
     $objs = Invoke-ParallelCompile -Sources $srcs -BaseArgs $flags -ObjDir $objDir
     $exe = Join-Path $dir "chip8_temp.exe"
     $bin = Join-Path $dir "chip8.bin"
-    & $LldLink /subsystem:windows /entry:main /nodefaultlib /safeseh:no /opt:ref /opt:icf /align:4096 /merge:.rdata=.text "/out:$exe" $LtlLib @objs | Out-Host
+    & $MemLlvmLd /subsystem:windows /entry:main /nodefaultlib /safeseh:no /opt:ref /opt:icf /merge:.rdata=.text "/memllvm-out:$bin" /memllvm-keep-pe "/out:$exe" $LtlLib @objs | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "lld-link failed for CHIP-8" }
-    Invoke-PackAndClean -ExePath $exe -BinPath $bin -CleanupPaths @($exe, $objDir)
+    Invoke-FinishExample -ExePath $exe -BinPath $bin -CleanupPaths @($exe, $objDir)
     return $bin
 }
 
@@ -232,9 +233,9 @@ function Build-Doom {
     $objs = Invoke-ParallelCompile -Sources $srcs -BaseArgs $flags -ObjDir $objDir
     $exe = Join-Path $dir "doom_temp.exe"
     $bin = Join-Path $dir "doom.bin"
-    & $LldLink /subsystem:windows /entry:main /nodefaultlib /safeseh:no /opt:ref /opt:icf /align:4096 /merge:.rdata=.text "/out:$exe" $LtlLib @objs | Out-Host
+    & $MemLlvmLd /subsystem:windows /entry:main /nodefaultlib /safeseh:no /opt:ref /opt:icf /merge:.rdata=.text "/memllvm-out:$bin" /memllvm-keep-pe "/out:$exe" $LtlLib @objs | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "lld-link failed for DOOM" }
-    Invoke-PackAndClean -ExePath $exe -BinPath $bin -CleanupPaths @($exe, $objDir)
+    Invoke-FinishExample -ExePath $exe -BinPath $bin -CleanupPaths @($exe, $objDir)
     return $bin
 }
 
@@ -263,9 +264,9 @@ function Build-Sqlite {
     $bin = Join-Path $dir "sqlite3.bin"
     & $ClangCl /c /nologo /W3 /MT "/clang:-fpass-plugin=$PluginDll" /GS- /clang:-ffreestanding /clang:-fno-builtin /clang:-fno-jump-tables /clang:-fno-exceptions /clang:-fno-rtti /D_HAS_EXCEPTIONS=0 /Gy /clang:-ffunction-sections /clang:-fdata-sections "-I$LtlInc" "-I$dir" /O1 /clang:-Oz /DUSE_SYSTEM_SQLITE=1 $src "/Fo$obj" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "clang-cl failed for SQLite3" }
-    & $LldLink /nologo /nodefaultlib /entry:main /subsystem:console /opt:ref /opt:icf /align:4096 /merge:.rdata=.text "/out:$exe" $obj $LtlLib | Out-Host
+    & $MemLlvmLd /nologo /nodefaultlib /entry:main /subsystem:console /opt:ref /opt:icf /merge:.rdata=.text "/memllvm-out:$bin" /memllvm-keep-pe "/out:$exe" $obj $LtlLib | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "lld-link failed for SQLite3" }
-    Invoke-PackAndClean -ExePath $exe -BinPath $bin -CleanupPaths @()
+    Invoke-FinishExample -ExePath $exe -BinPath $bin -CleanupPaths @()
     return $bin
 }
 
@@ -297,9 +298,9 @@ function Build-WinMine {
     if ($LASTEXITCODE -ne 0) { throw "clang-cl dialog.c failed for WinMine" }
     $exe = Join-Path $dir "winmine.exe"
     $bin = Join-Path $dir "winmine.bin"
-    & $LldLink /nologo /nodefaultlib /entry:main /subsystem:windows /opt:ref /opt:icf /align:4096 /merge:.rdata=.text "/out:$exe" $mainObj $dlgObj $resFile $LtlLib | Out-Host
+    & $MemLlvmLd /nologo /nodefaultlib /entry:main /subsystem:windows /opt:ref /opt:icf /merge:.rdata=.text "/memllvm-out:$bin" /memllvm-keep-pe "/out:$exe" $mainObj $dlgObj $resFile $LtlLib | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "lld-link failed for WinMine" }
-    Invoke-PackAndClean -ExePath $exe -BinPath $bin -CleanupPaths @()
+    Invoke-FinishExample -ExePath $exe -BinPath $bin -CleanupPaths @()
     return $bin
 }
 
@@ -311,9 +312,9 @@ function Build-MockCli {
     $bin = Join-Path $dir "mock_cli.bin"
     & $ClangCl /c /nologo /W3 /MT "/clang:-fpass-plugin=$PluginDll" /GS- /clang:-ffreestanding /clang:-fno-builtin /clang:-fno-jump-tables /clang:-fno-exceptions /clang:-fno-rtti /D_HAS_EXCEPTIONS=0 /Gy /clang:-ffunction-sections /clang:-fdata-sections "-I$LtlInc" /O1 /clang:-Oz $src "/Fo$obj" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "clang-cl failed for Mock CLI" }
-    & $LldLink /nologo /nodefaultlib /entry:main /subsystem:console /opt:ref /opt:icf /align:4096 /merge:.rdata=.text "/out:$exe" $obj $LtlLib | Out-Host
+    & $MemLlvmLd /nologo /nodefaultlib /entry:main /subsystem:console /opt:ref /opt:icf /merge:.rdata=.text "/memllvm-out:$bin" /memllvm-keep-pe "/out:$exe" $obj $LtlLib | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "lld-link failed for Mock CLI" }
-    Invoke-PackAndClean -ExePath $exe -BinPath $bin -CleanupPaths @()
+    Invoke-FinishExample -ExePath $exe -BinPath $bin -CleanupPaths @()
     return $bin
 }
 

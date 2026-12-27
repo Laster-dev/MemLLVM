@@ -17,7 +17,6 @@
     <MemLLVMUseLTO Condition="'$(MemLLVMUseLTO)'==''">false</MemLLVMUseLTO>
     <MemLLVMStringEncrypt Condition="'$(MemLLVMStringEncrypt)'==''">0</MemLLVMStringEncrypt>
     <MemLLVMNoPack Condition="'$(MemLLVMNoPack)'==''">false</MemLLVMNoPack>
-    <MemLLVMKeepPE Condition="'$(MemLLVMKeepPE)'==''">false</MemLLVMKeepPE>
     <MemLLVMVerbose Condition="'$(MemLLVMVerbose)'==''">false</MemLLVMVerbose>
 
     <MemLLVMPluginPath Condition="'$(MemLLVMPluginPath)'=='' and Exists('$(MemLLVMDir)bin\MemLLVM.dll')">$(MemLLVMDir)bin\MemLLVM.dll</MemLLVMPluginPath>
@@ -42,10 +41,13 @@
     <_MemLLVMLdAvailable Condition="Exists('$(MemLLVMLdExe)')">true</_MemLLVMLdAvailable>
     <_MemLLVMLdDir>$([System.IO.Path]::GetDirectoryName('$(MemLLVMLdExe)'))</_MemLLVMLdDir>
     <_MemLLVMLdName>$([System.IO.Path]::GetFileName('$(MemLLVMLdExe)'))</_MemLLVMLdName>
+    <MemLLVMKeepPE Condition="'$(MemLLVMKeepPE)'=='' and '$(_MemLLVMLdAvailable)'=='true'">true</MemLLVMKeepPE>
+    <MemLLVMKeepPE Condition="'$(MemLLVMKeepPE)'==''">false</MemLLVMKeepPE>
     <LinkToolExe Condition="'$(_MemLLVMLdAvailable)'=='true'">$(_MemLLVMLdName)</LinkToolExe>
     <LinkToolPath Condition="'$(_MemLLVMLdAvailable)'=='true'">$(_MemLLVMLdDir)</LinkToolPath>
-    <_MemLLVMLdExtraFlags Condition="'$(_MemLLVMLdAvailable)'=='true'">$(_MemLLVMLdExtraFlags) /memllvm-keep-pe</_MemLLVMLdExtraFlags>
-    <_MemLLVMLdExtraFlags Condition="'$(MemLLVMNoPack)'=='true'">$(_MemLLVMLdExtraFlags) /memllvm-no-pack</_MemLLVMLdExtraFlags>
+    <_MemLLVMLdLinkFlags Condition="'$(_MemLLVMLdAvailable)'=='true'">/memllvm-out:"$(MemLLVMFlatBinPath)"</_MemLLVMLdLinkFlags>
+    <_MemLLVMLdExtraFlags Condition="'$(MemLLVMKeepPE)'=='true' and '$(_MemLLVMLdAvailable)'=='true'">$(_MemLLVMLdExtraFlags) /memllvm-keep-pe</_MemLLVMLdExtraFlags>
+    <_MemLLVMLdExtraFlags Condition="'$(MemLLVMNoPack)'=='true' and '$(_MemLLVMLdAvailable)'=='true'">$(_MemLLVMLdExtraFlags) /memllvm-no-pack</_MemLLVMLdExtraFlags>
   </PropertyGroup>
 
   <ItemDefinitionGroup>
@@ -67,8 +69,8 @@
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
-      <AdditionalOptions Condition="'$(MemLLVMUseLTO)'=='true'">/MERGE:.rdata=.text /SAFESEH:NO /memllvm-out:"$(MemLLVMFlatBinPath)" /memllvm-lto-cache:"$(MemLLVMLtoCacheDir)" /memllvm-string-encrypt:$(MemLLVMStringEncrypt) $(_MemLLVMLdExtraFlags) %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalOptions Condition="'$(MemLLVMUseLTO)'!='true'">/MERGE:.rdata=.text /SAFESEH:NO /memllvm-out:"$(MemLLVMFlatBinPath)" $(_MemLLVMLdExtraFlags) %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions Condition="'$(MemLLVMUseLTO)'=='true'">/MERGE:.rdata=.text /SAFESEH:NO $(_MemLLVMLdLinkFlags) /memllvm-lto-cache:"$(MemLLVMLtoCacheDir)" /memllvm-string-encrypt:$(MemLLVMStringEncrypt) $(_MemLLVMLdExtraFlags) %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions Condition="'$(MemLLVMUseLTO)'!='true'">/MERGE:.rdata=.text /SAFESEH:NO $(_MemLLVMLdLinkFlags) $(_MemLLVMLdExtraFlags) %(AdditionalOptions)</AdditionalOptions>
     </Link>
   </ItemDefinitionGroup>
 

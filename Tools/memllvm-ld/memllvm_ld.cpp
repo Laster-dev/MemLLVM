@@ -93,6 +93,28 @@ static bool isCompactAlignFlag(llvm::StringRef A) {
          startsWithCI(A, "/FILEALIGN:") || startsWithCI(A, "-FILEALIGN:");
 }
 
+static bool isSystemImportLib(llvm::StringRef Arg) {
+  if (!endsWithCI(Arg, ".lib")) return false;
+  size_t Slash = Arg.find_last_of("/\\");
+  llvm::StringRef Base = (Slash == llvm::StringRef::npos) ? Arg : Arg.substr(Slash + 1);
+  Base = Base.drop_back(4);
+  static const char *const kSystemLibs[] = {
+      "kernel32", "user32", "gdi32", "winspool", "comdlg32", "advapi32",
+      "shell32", "ole32", "oleaut32", "uuid", "odbc32", "odbccp32",
+      "ws2_32", "wsock32", "wininet", "winmm", "comctl32", "shlwapi",
+      "version", "psapi", "dbghelp", "dxgi", "d3d11", "d3d12",
+      "d3dcompiler", "opengl32", "gdiplus", "uxtheme", "msimg32", "imm32",
+      "oleacc", "rpcrt4", "secur32", "crypt32", "bcrypt", "userenv",
+      "iphlpapi", "winhttp", "setupapi", "cfgmgr32", "mswsock", "netapi32",
+      "wtsapi32", "ucrt", "msvcrt", "libcmt", "libcmtd", "vcruntime",
+      "legacy_stdio_definitions", "oldnames",
+  };
+  for (const char *Lib : kSystemLibs) {
+    if (Base.equals_insensitive(Lib)) return true;
+  }
+  return false;
+}
+
 static std::string normalizePathKey(llvm::StringRef p) {
   llvm::SmallString<260> abs(p);
   llvm::sys::fs::make_absolute(abs);
@@ -652,6 +674,14 @@ int main(int argc, char **argv) {
     _putenv_s("MEMLLVM_STRING_ENCRYPT", StringEncryptVal.c_str());
   }
 
+  // Flat binaries have no PE IAT: system imports are resolved dynamically by
+  // MemLLVM passes. Passing OS import libraries anyway makes lld pull import
+  // members that collide with ltl's strong runtime shims (e.g. GetStdHandle).
+  OwnedArgs.erase(
+      std::remove_if(OwnedArgs.begin(), OwnedArgs.end(),
+                     [](const std::string &A) { return isSystemImportLib(A); }),
+      OwnedArgs.end());
+
   std::string FinalBinPath;
   if (!ExplicitBinOut.empty()) {
     FinalBinPath = ExplicitBinOut;
@@ -765,7 +795,8 @@ int main(int argc, char **argv) {
       h = fnv1aStr(h, std::string("cleanup=") + cleanupModeName(Policy.Cleanup));
       h = fnv1aStr(h, std::string("cg=default"));
       h = fnv1aStr(h, std::string("llvm=") + LLVM_VERSION_STRING);
-      h = fnv1aStr(h, "memllvm_v3_thinlto");
+      h = fnv1aStr(h, "memllvm_v4_thinlto");
+      h = fnv1aStr(h, std::string("driver=") + __DATE__ + " " + __TIME__);
 
       std::string nativeObj = CacheDir + "\\" + hexU64(h) + ".obj";
       bool hit = llvm::sys::fs::exists(nativeObj);
@@ -895,16 +926,6 @@ int main(int argc, char **argv) {
   }
 
   const auto &Buf = *BufOrErr.get();
-  int PackRc = memllvm_pack_pe_buffer_ex(
-      reinterpret_cast<const uint8_t *>(Buf.getBufferStart()),
-      Buf.getBufferSize(),
-      FinalBinPath.c_str(),
-      FinalBinPath.c_str(),
-      &PackOpts);
-
-  BufOrErr->reset();
-  llvm::sys::fs::remove(TempPePath);
-  if (PackRc != 0) return PackRc;
 
   if (KeepPe) {
     std::string PeOutPath = (!LinkOutPath.empty() && !endsWithCI(LinkOutPath, ".bin"))
@@ -916,9 +937,22 @@ int main(int argc, char **argv) {
       if (!isCompactAlignFlag(A)) PeArgs.push_back(A);
     }
     PeArgs.push_back("/OUT:" + PeOutPath);
-    if (!RunLink(PeArgs)) return 1;
+    if (!RunLink(PeArgs)) {
+      BufOrErr->reset();
+      llvm::sys::fs::remove(TempPePath);
+      return 1;
+    }
     llvm::outs() << "[memllvm-ld] Runnable PE: " << PeOutPath << "\n";
   }
 
-  return 0;
+  int PackRc = memllvm_pack_pe_buffer_ex(
+      reinterpret_cast<const uint8_t *>(Buf.getBufferStart()),
+      Buf.getBufferSize(),
+      FinalBinPath.c_str(),
+      FinalBinPath.c_str(),
+      &PackOpts);
+
+  BufOrErr->reset();
+  llvm::sys::fs::remove(TempPePath);
+  return PackRc;
 }
