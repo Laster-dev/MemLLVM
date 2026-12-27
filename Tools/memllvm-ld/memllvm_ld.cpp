@@ -70,23 +70,19 @@ static bool endsWithCI(llvm::StringRef s, llvm::StringRef suffix) {
   return s.ends_with_insensitive(suffix);
 }
 
-static std::string replaceExtWithFormat(llvm::StringRef path, MemllvmPackFormat fmt) {
-  llvm::StringRef ext = (fmt == MEMLLVM_PACK_FORMAT_SPARSE_V1) ? ".mbin" : ".bin";
+static std::string replaceExtWithBin(llvm::StringRef path) {
   if (endsWithCI(path, ".exe") || endsWithCI(path, ".dll")) {
-    return (path.drop_back(4) + ext).str();
+    return (path.drop_back(4) + ".bin").str();
   }
-  if (endsWithCI(path, ext)) {
+  if (endsWithCI(path, ".bin")) {
     return path.str();
   }
-  return (path + ext).str();
+  return (path + ".bin").str();
 }
 
 static std::string replaceExtWithExe(llvm::StringRef path) {
   if (endsWithCI(path, ".bin")) {
     return (path.drop_back(4) + ".exe").str();
-  }
-  if (endsWithCI(path, ".mbin")) {
-    return (path.drop_back(5) + ".exe").str();
   }
   if (endsWithCI(path, ".exe") || endsWithCI(path, ".dll")) {
     return path.str();
@@ -643,8 +639,6 @@ int main(int argc, char **argv) {
   std::string ExplicitSeed;
   std::string StringEncryptVal;
   ThinLTOPolicy Policy;
-  MemllvmPackOptions PackOpts{};
-  PackOpts.format = MEMLLVM_PACK_FORMAT_RAW;
   bool ExplicitOptOrCleanup = false;
   bool KeepPe = false;
   bool NoPack = false;
@@ -691,19 +685,6 @@ int main(int argc, char **argv) {
       ExplicitOptOrCleanup = true;
       continue;
     }
-    if (startsWithCI(Arg, "/memllvm-format:") || startsWithCI(Arg, "-memllvm-format:")) {
-      llvm::StringRef Val = Arg.substr(16);
-      if (Val.equals_insensitive("raw")) {
-        PackOpts.format = MEMLLVM_PACK_FORMAT_RAW;
-      } else if (Val.equals_insensitive("sparse-v1")) {
-        PackOpts.format = MEMLLVM_PACK_FORMAT_SPARSE_V1;
-      } else {
-        llvm::errs() << "[-] memllvm-ld: invalid /memllvm-format value '" << Val
-                     << "' (expected raw or sparse-v1)\n";
-        return 1;
-      }
-      continue;
-    }
     if (Arg.equals_insensitive("/memllvm-keep-pe") || Arg.equals_insensitive("-memllvm-keep-pe")) {
       KeepPe = true;
       continue;
@@ -742,9 +723,9 @@ int main(int argc, char **argv) {
   if (!ExplicitBinOut.empty()) {
     FinalBinPath = ExplicitBinOut;
   } else if (!LinkOutPath.empty()) {
-    FinalBinPath = replaceExtWithFormat(LinkOutPath, PackOpts.format);
+    FinalBinPath = replaceExtWithBin(LinkOutPath);
   } else {
-    FinalBinPath = (PackOpts.format == MEMLLVM_PACK_FORMAT_SPARSE_V1) ? "a.mbin" : "a.bin";
+    FinalBinPath = "a.bin";
   }
 
   // Detect any ThinLTO Bitcode input files
@@ -1001,12 +982,11 @@ int main(int argc, char **argv) {
     llvm::outs() << "[memllvm-ld] Runnable PE: " << PeOutPath << "\n";
   }
 
-  int PackRc = memllvm_pack_pe_buffer_ex(
+  int PackRc = memllvm_pack_pe_buffer(
       reinterpret_cast<const uint8_t *>(Buf.getBufferStart()),
       Buf.getBufferSize(),
       FinalBinPath.c_str(),
-      FinalBinPath.c_str(),
-      &PackOpts);
+      FinalBinPath.c_str());
 
   BufOrErr->reset();
   llvm::sys::fs::remove(TempPePath);

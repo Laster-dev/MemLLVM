@@ -92,8 +92,8 @@ jobs:
           }
           check_sync "memllvm-ld.exe" "Tools/memllvm-ld.exe" Tools/memllvm-ld/memllvm_ld.cpp Tools/memllvm_pack.c Tools/memllvm_pack_lib.h MemLLVM
           check_sync "MemLLVM.dll" "release_artifacts/MemLLVM.dll" MemLLVM
-          check_sync "memllvm_pack.exe" "Tools/memllvm_pack.exe" Tools/memllvm_pack.c Tools/memllvm_pack_lib.h Tools/memllvm_sparse.h
-          check_sync "scloader_cli.exe" "Tools/scloader_cli.exe" Tools/scloader_cli.c Tools/memllvm_sparse.h
+          check_sync "memllvm_pack.exe" "Tools/memllvm_pack.exe" Tools/memllvm_pack.c Tools/memllvm_pack_lib.h
+          check_sync "scloader_cli.exe" "Tools/scloader_cli.exe" Tools/scloader_cli.c
           check_sync "SCLoader.exe" "Tools/SCLoader.exe" CSLoader
           check_sync "ltl.lib" "ltl/ltl.lib" ltl/src ltl/include
 

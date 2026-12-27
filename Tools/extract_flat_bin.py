@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
 """
-MemLLVM flat binary extractor with self-rebase stub (legacy raw .bin only).
-
-Note: This reference script only emits legacy raw flat .bin images. For
-sparse-v1 (.mbin) container output, use `Tools/memllvm_pack.exe --format=sparse-v1`
-or `Tools/memllvm-ld.exe /memllvm-format:sparse-v1`.
+MemLLVM flat binary extractor with self-rebase stub.
 
 Turns a linked PE produced by the MemLLVM pipeline into a contiguous,
 position-independent blob that can be dropped into arbitrary memory and

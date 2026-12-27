@@ -1,5 +1,4 @@
 #include "SCLoaderApp.h"
-#include "../Tools/memllvm_sparse.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -1238,7 +1237,7 @@ DWORD WINAPI SCLoaderApp::ShellcodeWorkerThread(LPVOID param) {
                        self->m_hPipeWrite,
                        GetFileType(self->m_hPipeWrite)));
 
-    LPVOID entryAddr = static_cast<uint8_t*>(self->m_pPayloadMemory) + self->m_payloadEntryOffset;
+    LPVOID entryAddr = self->m_pPayloadMemory;
     DWORD exitCode = ExecuteShellcodeSEH(entryAddr);
 
     // 确保把可能的缓冲区数据刷出来
@@ -1341,7 +1340,7 @@ BOOL SCLoaderApp::StartSC() {
 
     LARGE_INTEGER fileSize{};
     if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart <= 0 ||
-        static_cast<uint64_t>(fileSize.QuadPart) > MEMLLVM_SPARSE_MAX_FILE_SIZE) {
+        static_cast<unsigned long long>(fileSize.QuadPart) > 512ull * 1024ull * 1024ull) {
         CloseHandle(hFile);
         AppendOutputLine("\x1b[31;1m[-] 文件大小无效、为空或超过上限。\x1b[0m");
         return FALSE;
@@ -1358,22 +1357,7 @@ BOOL SCLoaderApp::StartSC() {
     }
     CloseHandle(hFile);
 
-    bool isSparse = memllvm_sparse_has_magic(rawFile.data(), rawFile.size()) != 0;
-    uint32_t sparseRanges = 0;
-    if (isSparse) {
-        MemllvmSparseHeader hdr{};
-        MemllvmSparseError serr = memllvm_sparse_validate(rawFile.data(), rawFile.size(), &hdr);
-        if (serr != MEMLLVM_SPARSE_OK) {
-            AppendOutputLine(FormatStr("\x1b[31;1m[-] Sparse 容器校验失败: %s\x1b[0m", memllvm_sparse_error_str(serr)));
-            return FALSE;
-        }
-        m_payloadSize = static_cast<size_t>(hdr.image_memory_size);
-        m_payloadEntryOffset = static_cast<size_t>(hdr.entry_offset);
-        sparseRanges = hdr.range_count;
-    } else {
-        m_payloadSize = m_payloadFileSize;
-        m_payloadEntryOffset = 0;
-    }
+    m_payloadSize = m_payloadFileSize;
 
     // 分配 RWX 内存空间（按完整逻辑内存长度）
     m_pPayloadMemory = VirtualAlloc(nullptr, m_payloadSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -1382,33 +1366,15 @@ BOOL SCLoaderApp::StartSC() {
         return FALSE;
     }
 
-    if (isSparse) {
-        MemllvmSparseError serr = memllvm_sparse_decode(
-            rawFile.data(), rawFile.size(),
-            static_cast<uint8_t*>(m_pPayloadMemory), m_payloadSize, nullptr);
-        if (serr != MEMLLVM_SPARSE_OK) {
-            VirtualFree(m_pPayloadMemory, 0, MEM_RELEASE);
-            m_pPayloadMemory = nullptr;
-            AppendOutputLine(FormatStr("\x1b[31;1m[-] Sparse 容器解包失败: %s\x1b[0m", memllvm_sparse_error_str(serr)));
-            return FALSE;
-        }
-    } else {
-        memcpy(m_pPayloadMemory, rawFile.data(), m_payloadFileSize);
-    }
+    memcpy(m_pPayloadMemory, rawFile.data(), m_payloadFileSize);
 
     // 建立标准输出/错误/输入管道重定向
     SetupOutputRedirection();
 
     // 打印加载成功详情
     AppendOutputLine(FormatStr("\x1b[1;32m[+] 成功加载 Payload: \x1b[36m%s\x1b[0m", m_payloadPath.c_str()));
-    if (isSparse) {
-        AppendOutputLine(FormatStr("\x1b[1;32m[+] 格式: \x1b[33msparse-v1\x1b[0m (%u ranges), 文件大小: \x1b[33m%zu 字节\x1b[0m (%.2f KB), 内存大小: \x1b[33m%zu 字节\x1b[0m (%.2f KB)",
-                                   sparseRanges, m_payloadFileSize, m_payloadFileSize / 1024.0,
-                                   m_payloadSize, m_payloadSize / 1024.0));
-    } else {
-        AppendOutputLine(FormatStr("\x1b[1;32m[+] 载入大小: \x1b[33m%zu 字节\x1b[0m (%.2f KB)", m_payloadSize, m_payloadSize / 1024.0));
-    }
-    AppendOutputLine(FormatStr("\x1b[1;32m[+] 内存地址: \x1b[35m0x%p\x1b[0m (PAGE_EXECUTE_READWRITE, entry +0x%zx)", m_pPayloadMemory, m_payloadEntryOffset));
+    AppendOutputLine(FormatStr("\x1b[1;32m[+] 载入大小: \x1b[33m%zu 字节\x1b[0m (%.2f KB)", m_payloadSize, m_payloadSize / 1024.0));
+    AppendOutputLine(FormatStr("\x1b[1;32m[+] 内存地址: \x1b[35m0x%p\x1b[0m (PAGE_EXECUTE_READWRITE)", m_pPayloadMemory));
 
     // 启动执行线程
     hThread = CreateThread(nullptr, 0, ShellcodeWorkerThread, this, 0, &m_threadId);

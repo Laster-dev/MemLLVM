@@ -34,7 +34,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "memllvm_sparse.h"
 
 typedef void (*payload_entry_t)(void);
 
@@ -104,9 +103,6 @@ static DWORD WINAPI OutputReaderThread(LPVOID param)
 typedef struct LoadedPayloadInfo {
     size_t file_size;
     size_t memory_size;
-    size_t entry_offset;
-    int is_sparse;
-    uint32_t range_count;
 } LoadedPayloadInfo;
 
 static unsigned char *LoadPayload(const char *path, LoadedPayloadInfo *info,
@@ -123,7 +119,7 @@ static unsigned char *LoadPayload(const char *path, LoadedPayloadInfo *info,
     if (h == INVALID_HANDLE_VALUE)
         return NULL;
     if (!GetFileSizeEx(h, &fsize) || fsize.QuadPart <= 0 ||
-        (uint64_t)fsize.QuadPart > MEMLLVM_SPARSE_MAX_FILE_SIZE) {
+        (unsigned long long)fsize.QuadPart > (512ull * 1024ull * 1024ull)) {
         CloseHandle(h);
         if (err_msg) *err_msg = "invalid or oversized payload file";
         return NULL;
@@ -144,41 +140,6 @@ static unsigned char *LoadPayload(const char *path, LoadedPayloadInfo *info,
     }
     CloseHandle(h);
 
-    if (memllvm_sparse_has_magic(file_buf, raw_len)) {
-        MemllvmSparseHeader hdr;
-        MemllvmSparseError serr = memllvm_sparse_validate(file_buf, raw_len, &hdr);
-        if (serr != MEMLLVM_SPARSE_OK) {
-            free(file_buf);
-            if (err_msg) *err_msg = memllvm_sparse_error_str(serr);
-            return NULL;
-        }
-        mem_buf = (unsigned char *)VirtualAlloc(NULL, (SIZE_T)hdr.image_memory_size,
-                                                MEM_COMMIT | MEM_RESERVE,
-                                                PAGE_EXECUTE_READWRITE);
-        if (!mem_buf) {
-            free(file_buf);
-            if (err_msg) *err_msg = "VirtualAlloc failed";
-            return NULL;
-        }
-        serr = memllvm_sparse_decode(file_buf, raw_len, mem_buf,
-                                     (size_t)hdr.image_memory_size, NULL);
-        free(file_buf);
-        if (serr != MEMLLVM_SPARSE_OK) {
-            VirtualFree(mem_buf, 0, MEM_RELEASE);
-            if (err_msg) *err_msg = memllvm_sparse_error_str(serr);
-            return NULL;
-        }
-        if (info) {
-            info->file_size = raw_len;
-            info->memory_size = (size_t)hdr.image_memory_size;
-            info->entry_offset = (size_t)hdr.entry_offset;
-            info->is_sparse = 1;
-            info->range_count = hdr.range_count;
-        }
-        if (err_msg) *err_msg = NULL;
-        return mem_buf;
-    }
-
     mem_buf = (unsigned char *)VirtualAlloc(NULL, raw_len,
                                             MEM_COMMIT | MEM_RESERVE,
                                             PAGE_EXECUTE_READWRITE);
@@ -192,9 +153,6 @@ static unsigned char *LoadPayload(const char *path, LoadedPayloadInfo *info,
     if (info) {
         info->file_size = raw_len;
         info->memory_size = raw_len;
-        info->entry_offset = 0;
-        info->is_sparse = 0;
-        info->range_count = 0;
     }
     if (err_msg) *err_msg = NULL;
     return mem_buf;
@@ -310,14 +268,8 @@ int main(int argc, char **argv)
                     payload_path, load_err ? load_err : "unknown error");
             return 1;
         }
-        if (pinfo.is_sparse) {
-            printf("[*] sparse-v1: file=%zu bytes, memory=%zu bytes, ranges=%u, entry=+0x%zx mapped at 0x%p\n",
-                   pinfo.file_size, pinfo.memory_size, pinfo.range_count,
-                   pinfo.entry_offset, (void *)img);
-        } else {
-            printf("[*] image %zu bytes mapped at 0x%p\n", pinfo.memory_size, (void *)img);
-        }
-        rc = ((direct_entry_t)(void *)(img + pinfo.entry_offset))();
+        printf("[*] image %zu bytes mapped at 0x%p\n", pinfo.memory_size, (void *)img);
+        rc = ((direct_entry_t)(void *)img)();
         printf("[*] returned %d\n", rc);
         VirtualFree(img, 0, MEM_RELEASE);
         if (has_expected_rc) {
@@ -347,15 +299,8 @@ int main(int argc, char **argv)
         return 1;
     }
     OutFmt("[*] payload   : %s\r\n", payload_path);
-    if (pinfo.is_sparse) {
-        OutFmt("[*] format    : sparse-v1 (%u ranges)\r\n", pinfo.range_count);
-        OutFmt("[*] file size : %lu bytes\r\n", (unsigned long)pinfo.file_size);
-        OutFmt("[*] mem size  : %lu bytes\r\n", (unsigned long)pinfo.memory_size);
-    } else {
-        OutFmt("[*] size      : %lu bytes\r\n", (unsigned long)pinfo.memory_size);
-    }
-    OutFmt("[*] base      : %p (RWX, entry +0x%lx)\r\n",
-           (void *)img, (unsigned long)pinfo.entry_offset);
+    OutFmt("[*] size      : %lu bytes\r\n", (unsigned long)pinfo.memory_size);
+    OutFmt("[*] base      : %p (RWX)\r\n", (void *)img);
 
     sa.nLength = sizeof(sa);
     sa.lpSecurityDescriptor = NULL;
@@ -417,7 +362,7 @@ int main(int argc, char **argv)
            (void *)GetStdHandle(STD_INPUT_HANDLE));
 
     t0 = GetTickCount64();
-    hThread = CreateThread(NULL, 0, PayloadThread, img + pinfo.entry_offset, 0, NULL);
+    hThread = CreateThread(NULL, 0, PayloadThread, (LPVOID)img, 0, NULL);
     if (!hThread) {
         Out("[!] CreateThread failed\r\n");
         return 1;
