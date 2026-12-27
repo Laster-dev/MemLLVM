@@ -381,6 +381,14 @@ jobs:
           body: |
             ## MemLLVM Official Release (Full SDK & Binaries)
 
+            ### What's New / 更新内容
+
+            - **Runnable `.exe` + compact `.bin` with automatic PE alignment selection.** `memllvm-ld.exe` now always links the pack payload with 16-byte alignment (`/ALIGN:16 /FILEALIGN:16`) while any kept executable (`/memllvm-keep-pe`, `/memllvm-no-pack`) is linked separately with the standard 4096/512 alignment the Windows loader requires. Users no longer need to tune `/ALIGN` or `/FILEALIGN`; passing `/ALIGN:16` no longer produces an unloadable exe.
+            - **Visual Studio builds emit both artifacts automatically.** `MemLLVM.targets` now routes both legacy plugin mode and ThinLTO mode through `memllvm-ld.exe` and keeps the runnable `.exe` alongside the `.bin`; the old post-link packing step remains only as a fallback for SDKs without `memllvm-ld.exe`.
+            - **Examples and regression tests**: direct `lld-link` invocations in the example and test build scripts now use `/align:4096`, so every generated `.exe` can be launched directly on Windows.
+
+            ---
+
             Compiled with **LLVM/Clang New Pass Manager** and **LTL Freestanding Runtime**.
             All application targets are standalone, self-relocating flat machine code images (.bin) runnable directly in memory.
 

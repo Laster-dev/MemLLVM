@@ -78,6 +78,21 @@ static std::string replaceExtWithFormat(llvm::StringRef path, MemllvmPackFormat 
   return (path + ext).str();
 }
 
+static std::string replaceExtWithExe(llvm::StringRef path) {
+  if (endsWithCI(path, ".bin")) {
+    return (path.drop_back(4) + ".exe").str();
+  }
+  if (endsWithCI(path, ".exe") || endsWithCI(path, ".dll")) {
+    return path.str();
+  }
+  return (path + ".exe").str();
+}
+
+static bool isCompactAlignFlag(llvm::StringRef A) {
+  return startsWithCI(A, "/ALIGN:") || startsWithCI(A, "-ALIGN:") ||
+         startsWithCI(A, "/FILEALIGN:") || startsWithCI(A, "-FILEALIGN:");
+}
+
 static std::string normalizePathKey(llvm::StringRef p) {
   llvm::SmallString<260> abs(p);
   llvm::sys::fs::make_absolute(abs);
@@ -820,51 +835,61 @@ int main(int argc, char **argv) {
                  << " do not re-optimize native COFF objects.\n";
   }
 
-  // If /memllvm-no-pack is set, act as a direct lld-link passthrough
+  // If /memllvm-no-pack is set, act as a direct lld-link passthrough.
+  // Compact alignment flags are dropped so the emitted PE stays loadable by Windows.
   if (NoPack) {
+    std::vector<std::string> PassArgs;
+    PassArgs.reserve(OwnedArgs.size() + 1);
+    for (const auto &A : OwnedArgs) {
+      if (!isCompactAlignFlag(A)) PassArgs.push_back(A);
+    }
     if (!LinkOutPath.empty()) {
-      OwnedArgs.push_back("/OUT:" + LinkOutPath);
+      PassArgs.push_back("/OUT:" + LinkOutPath);
     }
     std::vector<const char *> PtrArgs;
-    PtrArgs.reserve(OwnedArgs.size());
-    for (const auto &S : OwnedArgs) PtrArgs.push_back(S.c_str());
+    PtrArgs.reserve(PassArgs.size());
+    for (const auto &S : PassArgs) PtrArgs.push_back(S.c_str());
     lld::Result Res = lld::lldMain(PtrArgs, llvm::outs(), llvm::errs(),
                                    {{lld::WinLink, &lld::coff::link}});
     return Res.retCode;
   }
 
-  // Create a unique temp PE path in %TEMP% (unless /memllvm-keep-pe keeps LinkOutPath)
-  std::string TempPePath;
-  bool DeleteTempPe = true;
-  if (KeepPe && !LinkOutPath.empty() && !endsWithCI(LinkOutPath, ".bin")) {
-    TempPePath = LinkOutPath;
-    DeleteTempPe = false;
-  } else {
-    llvm::SmallString<260> TmpPath;
-    if (std::error_code EC = llvm::sys::fs::createTemporaryFile("memllvm_ld", "exe", TmpPath)) {
-      llvm::errs() << "[-] memllvm-ld: failed to create temporary PE path: " << EC.message() << "\n";
-      return 1;
-    }
-    TempPePath = std::string(TmpPath.str());
+  // The packed image is always linked to a temp PE using the caller's compact
+  // alignment. Any PE kept for direct execution (/memllvm-keep-pe) is linked
+  // separately with default 4K/512 alignment, which the Windows loader requires.
+  llvm::SmallString<260> TmpPath;
+  if (std::error_code EC = llvm::sys::fs::createTemporaryFile("memllvm_ld", "exe", TmpPath)) {
+    llvm::errs() << "[-] memllvm-ld: failed to create temporary PE path: " << EC.message() << "\n";
+    return 1;
   }
+  std::string TempPePath = std::string(TmpPath.str());
 
-  OwnedArgs.push_back("/OUT:" + TempPePath);
+  auto RunLink = [&](const std::vector<std::string> &ArgList) -> bool {
+    std::vector<const char *> PtrArgs;
+    PtrArgs.reserve(ArgList.size());
+    for (const auto &S : ArgList) PtrArgs.push_back(S.c_str());
+    lld::Result Res = lld::lldMain(PtrArgs, llvm::outs(), llvm::errs(),
+                                   {{lld::WinLink, &lld::coff::link}});
+    return Res.retCode == 0;
+  };
 
-  std::vector<const char *> PtrArgs;
-  PtrArgs.reserve(OwnedArgs.size());
-  for (const auto &S : OwnedArgs) PtrArgs.push_back(S.c_str());
-
-  lld::Result Res = lld::lldMain(PtrArgs, llvm::outs(), llvm::errs(),
-                                 {{lld::WinLink, &lld::coff::link}});
-  if (Res.retCode != 0) {
-    if (DeleteTempPe) llvm::sys::fs::remove(TempPePath);
-    return Res.retCode;
+  std::vector<std::string> PackArgs;
+  PackArgs.reserve(OwnedArgs.size() + 3);
+  for (const auto &A : OwnedArgs) {
+    if (!isCompactAlignFlag(A)) PackArgs.push_back(A);
+  }
+  PackArgs.push_back("/ALIGN:16");
+  PackArgs.push_back("/FILEALIGN:16");
+  PackArgs.push_back("/OUT:" + TempPePath);
+  if (!RunLink(PackArgs)) {
+    llvm::sys::fs::remove(TempPePath);
+    return 1;
   }
 
   auto BufOrErr = llvm::MemoryBuffer::getFile(TempPePath);
   if (!BufOrErr) {
     llvm::errs() << "[-] memllvm-ld: failed to read linked image: " << TempPePath << "\n";
-    if (DeleteTempPe) llvm::sys::fs::remove(TempPePath);
+    llvm::sys::fs::remove(TempPePath);
     return 1;
   }
 
@@ -877,9 +902,22 @@ int main(int argc, char **argv) {
       &PackOpts);
 
   BufOrErr->reset();
-  if (DeleteTempPe) {
-    llvm::sys::fs::remove(TempPePath);
+  llvm::sys::fs::remove(TempPePath);
+  if (PackRc != 0) return PackRc;
+
+  if (KeepPe) {
+    std::string PeOutPath = (!LinkOutPath.empty() && !endsWithCI(LinkOutPath, ".bin"))
+                                ? LinkOutPath
+                                : replaceExtWithExe(FinalBinPath);
+    std::vector<std::string> PeArgs;
+    PeArgs.reserve(OwnedArgs.size() + 1);
+    for (const auto &A : OwnedArgs) {
+      if (!isCompactAlignFlag(A)) PeArgs.push_back(A);
+    }
+    PeArgs.push_back("/OUT:" + PeOutPath);
+    if (!RunLink(PeArgs)) return 1;
+    llvm::outs() << "[memllvm-ld] Runnable PE: " << PeOutPath << "\n";
   }
 
-  return PackRc;
+  return 0;
 }

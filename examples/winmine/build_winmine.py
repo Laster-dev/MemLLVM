@@ -167,7 +167,7 @@ def main():
         LLD_LINK, "/nologo", "/nodefaultlib",
         "/entry:main", "/subsystem:windows",
         "/opt:ref", "/opt:icf",
-        "/align:512",
+        "/align:4096",
         "/merge:.rdata=.text",
         f"/out:{WINMINE_EXE}",
         MAIN_OBJ, DIALOG_OBJ, WINMINE_RES,

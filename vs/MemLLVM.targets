@@ -37,12 +37,14 @@
     <MemLLVMFlatBinPath Condition="'$(MemLLVMFlatBinPath)'==''">$(TargetDir)$(TargetName).bin</MemLLVMFlatBinPath>
     <MemLLVMLtoCacheDir Condition="'$(MemLLVMLtoCacheDir)'==''">$(IntDir)memllvm_lto_cache</MemLLVMLtoCacheDir>
 
-    <!-- MemLLVM 2.0: Swap lld-link for unified memllvm-ld.exe (in-process ThinLTO + direct .bin emission) -->
-    <_MemLLVMLdDir Condition="'$(MemLLVMUseLTO)'=='true'">$([System.IO.Path]::GetDirectoryName('$(MemLLVMLdExe)'))</_MemLLVMLdDir>
-    <_MemLLVMLdName Condition="'$(MemLLVMUseLTO)'=='true'">$([System.IO.Path]::GetFileName('$(MemLLVMLdExe)'))</_MemLLVMLdName>
-    <LinkToolExe Condition="'$(MemLLVMUseLTO)'=='true'">$(_MemLLVMLdName)</LinkToolExe>
-    <LinkToolPath Condition="'$(MemLLVMUseLTO)'=='true'">$(_MemLLVMLdDir)</LinkToolPath>
-    <_MemLLVMLdExtraFlags Condition="'$(MemLLVMKeepPE)'=='true'">$(_MemLLVMLdExtraFlags) /memllvm-keep-pe</_MemLLVMLdExtraFlags>
+    <!-- Unified memllvm-ld.exe for both modes: ThinLTO/native link, direct .bin emission,
+         and a separately aligned runnable .exe so callers never tune /ALIGN manually. -->
+    <_MemLLVMLdAvailable Condition="Exists('$(MemLLVMLdExe)')">true</_MemLLVMLdAvailable>
+    <_MemLLVMLdDir>$([System.IO.Path]::GetDirectoryName('$(MemLLVMLdExe)'))</_MemLLVMLdDir>
+    <_MemLLVMLdName>$([System.IO.Path]::GetFileName('$(MemLLVMLdExe)'))</_MemLLVMLdName>
+    <LinkToolExe Condition="'$(_MemLLVMLdAvailable)'=='true'">$(_MemLLVMLdName)</LinkToolExe>
+    <LinkToolPath Condition="'$(_MemLLVMLdAvailable)'=='true'">$(_MemLLVMLdDir)</LinkToolPath>
+    <_MemLLVMLdExtraFlags Condition="'$(_MemLLVMLdAvailable)'=='true'">$(_MemLLVMLdExtraFlags) /memllvm-keep-pe</_MemLLVMLdExtraFlags>
     <_MemLLVMLdExtraFlags Condition="'$(MemLLVMNoPack)'=='true'">$(_MemLLVMLdExtraFlags) /memllvm-no-pack</_MemLLVMLdExtraFlags>
   </PropertyGroup>
 
@@ -65,8 +67,8 @@
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
-      <AdditionalOptions Condition="'$(MemLLVMUseLTO)'=='true'">/ALIGN:16 /FILEALIGN:16 /MERGE:.rdata=.text /SAFESEH:NO /memllvm-out:"$(MemLLVMFlatBinPath)" /memllvm-lto-cache:"$(MemLLVMLtoCacheDir)" /memllvm-string-encrypt:$(MemLLVMStringEncrypt) $(_MemLLVMLdExtraFlags) %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalOptions Condition="'$(MemLLVMUseLTO)'!='true'">/ALIGN:16 /FILEALIGN:16 /MERGE:.rdata=.text /SAFESEH:NO %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions Condition="'$(MemLLVMUseLTO)'=='true'">/MERGE:.rdata=.text /SAFESEH:NO /memllvm-out:"$(MemLLVMFlatBinPath)" /memllvm-lto-cache:"$(MemLLVMLtoCacheDir)" /memllvm-string-encrypt:$(MemLLVMStringEncrypt) $(_MemLLVMLdExtraFlags) %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions Condition="'$(MemLLVMUseLTO)'!='true'">/MERGE:.rdata=.text /SAFESEH:NO /memllvm-out:"$(MemLLVMFlatBinPath)" $(_MemLLVMLdExtraFlags) %(AdditionalOptions)</AdditionalOptions>
     </Link>
   </ItemDefinitionGroup>
 
@@ -87,7 +89,7 @@
             Condition="'$(MemLLVMVerbose)'!='true'" />
   </Target>
 
-  <Target Name="MemLLVMPackFlatBin" AfterTargets="Link" Condition="'$(MemLLVMUseLTO)'!='true' and '$(MemLLVMNoPack)'!='true' and '$(ConfigurationType)'=='Application'">
+  <Target Name="MemLLVMPackFlatBin" AfterTargets="Link" Condition="'$(_MemLLVMLdAvailable)'!='true' and '$(MemLLVMNoPack)'!='true' and '$(ConfigurationType)'=='Application'">
     <Message Importance="High" Text="[MemLLVM] Packing position-independent flat binary -> $(MemLLVMFlatBinPath)" />
     <Exec Command="&quot;$(MemLLVMPackExe)&quot; &quot;$(TargetPath)&quot; &quot;$(MemLLVMFlatBinPath)&quot;" />
   </Target>

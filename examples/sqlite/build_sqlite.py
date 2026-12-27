@@ -97,7 +97,7 @@ def main():
         LLD_LINK, "/nologo", "/nodefaultlib",
         "/entry:main", "/subsystem:console",
         "/opt:ref", "/opt:icf",
-        "/align:512",
+        "/align:4096",
         "/merge:.rdata=.text",
         f"/out:{SQLITE_EXE}",
         SHELL_OBJ,

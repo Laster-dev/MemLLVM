@@ -171,7 +171,7 @@ def main():
         "/safeseh:no",
         "/opt:ref",
         "/opt:icf",
-        "/align:512",
+        "/align:4096",
         "/merge:.rdata=.text",
         f"/out:{temp_exe}",
         LTL_LIB

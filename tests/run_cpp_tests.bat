@@ -56,7 +56,7 @@ set "PACK_BIN=%REPO_ROOT%\Tools\memllvm_pack.exe"
 set "RUN_BIN=%REPO_ROOT%\Tools\scloader_cli.exe"
 
 set COMMON_FLAGS=/std:c++17 "/clang:-fpass-plugin=%PLUGIN_DLL%" /GS- /GR- /Gy /clang:-ffunction-sections /clang:-fdata-sections /clang:-ffreestanding /clang:-fno-builtin /clang:-fno-jump-tables /clang:-fno-exceptions /clang:-fno-rtti /D_HAS_EXCEPTIONS=0 -I"%LTL_INC%" /O1 /clang:-Oz /D_NO_CRT_STDIO_INLINE
-set LINK_FLAGS=/entry:main /subsystem:console /nodefaultlib /safeseh:no /opt:ref /opt:icf /align:512 /merge:.rdata=.text
+set LINK_FLAGS=/entry:main /subsystem:console /nodefaultlib /safeseh:no /opt:ref /opt:icf /align:4096 /merge:.rdata=.text
 
 echo [*] Compiling and running Test 1: STL vector container...
 "%CLANG_BIN%" %COMMON_FLAGS% -c %TESTS_DIR%test_cpp_stl_basic.cpp /Fo:%TESTS_DIR%test_cpp_stl_basic.obj
