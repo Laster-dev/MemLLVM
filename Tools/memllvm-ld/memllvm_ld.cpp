@@ -706,6 +706,7 @@ int main(int argc, char **argv) {
     }
     IndexArgs.push_back("/ENTRY:" + ActualEntry);
     IndexArgs.push_back("/FORCE:UNRESOLVED");
+    IndexArgs.push_back("/FORCE:MULTIPLE");
     IndexArgs.push_back("/thinlto-index-only:" + LiveListStr);
     IndexArgs.push_back("/OUT:" + CacheDir + "\\thinlto_dummy.exe");
 
