@@ -114,6 +114,18 @@ jobs:
           Copy-Item "release_artifacts/MemLLVM.dll" "bin/MemLLVM.dll" -Force
           Write-Host "[+] Staged bin/MemLLVM.dll ($((Get-Item 'bin/MemLLVM.dll').Length) bytes)"
 
+      - name: Rebuild std.pcm for Runner MSVC STL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stdIxx = Get-ChildItem "C:/Program Files/Microsoft Visual Studio/*/*/VC/Tools/MSVC/*/modules/std.ixx" -ErrorAction SilentlyContinue | Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (-not $stdIxx) { throw "std.ixx not found in Visual Studio installation" }
+          $msvcVer = "19." + $stdIxx.Directory.Parent.Name.Substring(3)
+          Write-Host "[*] Using std.ixx from MSVC ${msvcVer}: $($stdIxx.FullName)"
+          & "C:/LLVM-22-plugin/bin/clang-cl.exe" --driver-mode=g++ -std=c++20 -fms-compatibility "-fms-compatibility-version=19.51.36260" -fms-extensions -fno-exceptions -fno-rtti -D_HAS_EXCEPTIONS=0 -fno-builtin -fno-jump-tables -O2 -Wno-reserved-module-identifier -Wno-include-angled-in-module-purview -x c++-module --precompile $stdIxx.FullName -o "ltl/modules/std.pcm"
+          if ($LASTEXITCODE -ne 0) { throw "std.pcm rebuild failed with exit code $LASTEXITCODE" }
+          Write-Host "[+] Rebuilt ltl/modules/std.pcm ($((Get-Item 'ltl/modules/std.pcm').Length) bytes)"
+
       - name: Run 27-Test Regression Suite
         shell: cmd
         run: tests/run_cpp_tests.bat

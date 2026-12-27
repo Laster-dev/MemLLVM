@@ -226,7 +226,7 @@ echo [Test 15 Status: %ERRORLEVEL%]
 
 echo.
 echo [*] Compiling and running Test 16: C++20 Standard Module (import std;)...
-set MODULE_FLAGS=/std:c++20 "/clang:-fpass-plugin=%PLUGIN_DLL%" /GS- /GR- /Gy /clang:-ffunction-sections /clang:-fdata-sections /clang:-fno-builtin /clang:-fno-jump-tables /clang:-fno-exceptions /clang:-fno-rtti /D_HAS_EXCEPTIONS=0 -I"%LTL_INC%" "/clang:-fmodule-file=std=%REPO_ROOT%\ltl\modules\std.pcm" /O1 /clang:-Oz /D_NO_CRT_STDIO_INLINE
+set MODULE_FLAGS=/std:c++20 /clang:-fms-compatibility-version=19.51.36260 "/clang:-fpass-plugin=%PLUGIN_DLL%" /GS- /GR- /Gy /clang:-ffunction-sections /clang:-fdata-sections /clang:-fno-builtin /clang:-fno-jump-tables /clang:-fno-exceptions /clang:-fno-rtti /D_HAS_EXCEPTIONS=0 -I"%LTL_INC%" "/clang:-fmodule-file=std=%REPO_ROOT%\ltl\modules\std.pcm" /O1 /clang:-Oz /D_NO_CRT_STDIO_INLINE
 "%CLANG_BIN%" %MODULE_FLAGS% -c %TESTS_DIR%test_cpp_module_std.cpp /Fo:%TESTS_DIR%test_cpp_module_std.obj
 if %ERRORLEVEL% neq 0 ( echo [-] Compilation failed! & exit /b 1 )
 "%LLD_BIN%" %LINK_FLAGS% %TESTS_DIR%test_cpp_module_std.obj "%LTL_LIB%" -out:%TESTS_DIR%test_cpp_module_std.exe
