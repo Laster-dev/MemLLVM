@@ -51,6 +51,7 @@ def resolve_llvm_tool(tool_name):
 
 CLANG_CL = resolve_llvm_tool("clang-cl")
 LLD_LINK = resolve_llvm_tool("lld-link")
+MEMLLVM_LD = os.path.join(REPO_ROOT, "Tools", "memllvm-ld.exe")
 
 PLUGIN_DLL = os.environ.get("PLUGIN_DLL")
 if not PLUGIN_DLL or not os.path.exists(PLUGIN_DLL):
@@ -164,20 +165,21 @@ def main():
     out_bin = os.path.join(WORK_DIR, "doom.bin")
 
     link_cmd = [
-        LLD_LINK,
+        MEMLLVM_LD,
         "/subsystem:windows",
         "/entry:main",
         "/nodefaultlib",
         "/safeseh:no",
         "/opt:ref",
         "/opt:icf",
-        "/align:4096",
         "/merge:.rdata=.text",
+        f"/memllvm-out:{out_bin}",
+        "/memllvm-keep-pe",
         f"/out:{temp_exe}",
         LTL_LIB
     ] + obj_files
 
-    print("[*] Linking with lld-link...")
+    print("[*] Linking with memllvm-ld (flat image + runnable exe)...")
     res = subprocess.run(link_cmd, capture_output=True, text=True)
     if res.returncode != 0:
         print("[-] Linking failed:")
@@ -185,10 +187,9 @@ def main():
         print(res.stdout)
         sys.exit(1)
 
-    print(f"[*] Extracting flat binary payload to {out_bin}...")
-    res = subprocess.run([sys.executable, EXTRACT_BIN, temp_exe, out_bin])
-    if res.returncode != 0:
-        print("[-] Extracting flat binary failed!")
+    print("[*] Using flat binary written by memllvm-ld...")
+    if not os.path.exists(out_bin):
+        print("[-] Flat binary was not produced!")
         sys.exit(1)
 
     # Clean up intermediate exe and pdb/ilk

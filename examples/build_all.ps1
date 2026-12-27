@@ -1,6 +1,6 @@
 # =======================================================================
 # MemLLVM Examples Suite - Zero-Python PowerShell Batch Builder
-# Builds all 7 showcase flat binaries using clang-cl, lld-link & memllvm_pack.exe
+# Builds all 7 showcase flat binaries using clang-cl, memllvm-ld & ltl.lib
 # =======================================================================
 
 param(
@@ -94,10 +94,8 @@ function Resolve-RcAndSdkIncludes {
 $ClangCl = Resolve-LlvmTool "clang-cl"
 $LldLink = Resolve-LlvmTool "lld-link"
 $PluginDll = Resolve-PluginDll
-$PackExe = Join-Path $RepoRoot "Tools\memllvm_pack.exe"
 $MemLlvmLd = Join-Path $RepoRoot "Tools\memllvm-ld.exe"
 if (-not (Test-Path $MemLlvmLd)) { throw "Tools\memllvm-ld.exe not found. Build Tools first." }
-if (-not (Test-Path $PackExe)) { throw "Tools\memllvm_pack.exe not found. Build Tools first." }
 $LtlLib = Join-Path $RepoRoot "ltl\ltl.lib"
 $LtlInc = Join-Path $RepoRoot "ltl\include"
 $RelDir = Join-Path $RepoRoot "release_artifacts"
@@ -182,7 +180,7 @@ function Build-Box2D {
     $exe = Join-Path $dir "box2d_temp.exe"
     $bin = Join-Path $dir "box2d.bin"
     & $MemLlvmLd /subsystem:windows /entry:main /nodefaultlib /safeseh:no /opt:ref /opt:icf /merge:.rdata=.text "/memllvm-out:$bin" /memllvm-keep-pe "/out:$exe" $LtlLib @objs | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "lld-link failed for Box2D" }
+    if ($LASTEXITCODE -ne 0) { throw "memllvm-ld failed for Box2D" }
     Invoke-FinishExample -ExePath $exe -BinPath $bin -CleanupPaths @($exe, $objDir)
     return $bin
 }
@@ -199,7 +197,7 @@ function Build-Chip8 {
     $exe = Join-Path $dir "chip8_temp.exe"
     $bin = Join-Path $dir "chip8.bin"
     & $MemLlvmLd /subsystem:windows /entry:main /nodefaultlib /safeseh:no /opt:ref /opt:icf /merge:.rdata=.text "/memllvm-out:$bin" /memllvm-keep-pe "/out:$exe" $LtlLib @objs | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "lld-link failed for CHIP-8" }
+    if ($LASTEXITCODE -ne 0) { throw "memllvm-ld failed for CHIP-8" }
     Invoke-FinishExample -ExePath $exe -BinPath $bin -CleanupPaths @($exe, $objDir)
     return $bin
 }
@@ -234,7 +232,7 @@ function Build-Doom {
     $exe = Join-Path $dir "doom_temp.exe"
     $bin = Join-Path $dir "doom.bin"
     & $MemLlvmLd /subsystem:windows /entry:main /nodefaultlib /safeseh:no /opt:ref /opt:icf /merge:.rdata=.text "/memllvm-out:$bin" /memllvm-keep-pe "/out:$exe" $LtlLib @objs | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "lld-link failed for DOOM" }
+    if ($LASTEXITCODE -ne 0) { throw "memllvm-ld failed for DOOM" }
     Invoke-FinishExample -ExePath $exe -BinPath $bin -CleanupPaths @($exe, $objDir)
     return $bin
 }
@@ -265,7 +263,7 @@ function Build-Sqlite {
     & $ClangCl /c /nologo /W3 /MT "/clang:-fpass-plugin=$PluginDll" /GS- /clang:-ffreestanding /clang:-fno-builtin /clang:-fno-jump-tables /clang:-fno-exceptions /clang:-fno-rtti /D_HAS_EXCEPTIONS=0 /Gy /clang:-ffunction-sections /clang:-fdata-sections "-I$LtlInc" "-I$dir" /O1 /clang:-Oz /DUSE_SYSTEM_SQLITE=1 $src "/Fo$obj" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "clang-cl failed for SQLite3" }
     & $MemLlvmLd /nologo /nodefaultlib /entry:main /subsystem:console /opt:ref /opt:icf /merge:.rdata=.text "/memllvm-out:$bin" /memllvm-keep-pe "/out:$exe" $obj $LtlLib | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "lld-link failed for SQLite3" }
+    if ($LASTEXITCODE -ne 0) { throw "memllvm-ld failed for SQLite3" }
     Invoke-FinishExample -ExePath $exe -BinPath $bin -CleanupPaths @()
     return $bin
 }
@@ -299,7 +297,7 @@ function Build-WinMine {
     $exe = Join-Path $dir "winmine.exe"
     $bin = Join-Path $dir "winmine.bin"
     & $MemLlvmLd /nologo /nodefaultlib /entry:main /subsystem:windows /opt:ref /opt:icf /merge:.rdata=.text "/memllvm-out:$bin" /memllvm-keep-pe "/out:$exe" $mainObj $dlgObj $resFile $LtlLib | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "lld-link failed for WinMine" }
+    if ($LASTEXITCODE -ne 0) { throw "memllvm-ld failed for WinMine" }
     Invoke-FinishExample -ExePath $exe -BinPath $bin -CleanupPaths @()
     return $bin
 }
@@ -313,7 +311,7 @@ function Build-MockCli {
     & $ClangCl /c /nologo /W3 /MT "/clang:-fpass-plugin=$PluginDll" /GS- /clang:-ffreestanding /clang:-fno-builtin /clang:-fno-jump-tables /clang:-fno-exceptions /clang:-fno-rtti /D_HAS_EXCEPTIONS=0 /Gy /clang:-ffunction-sections /clang:-fdata-sections "-I$LtlInc" /O1 /clang:-Oz $src "/Fo$obj" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "clang-cl failed for Mock CLI" }
     & $MemLlvmLd /nologo /nodefaultlib /entry:main /subsystem:console /opt:ref /opt:icf /merge:.rdata=.text "/memllvm-out:$bin" /memllvm-keep-pe "/out:$exe" $obj $LtlLib | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "lld-link failed for Mock CLI" }
+    if ($LASTEXITCODE -ne 0) { throw "memllvm-ld failed for Mock CLI" }
     Invoke-FinishExample -ExePath $exe -BinPath $bin -CleanupPaths @()
     return $bin
 }

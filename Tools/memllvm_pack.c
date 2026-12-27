@@ -310,9 +310,48 @@ static void crypt_payload(uint8_t *buf, uint32_t size, uint32_t key, uint32_t rv
     }
 }
 
+typedef struct {
+    uint32_t rva;
+    uint32_t size;
+    uint32_t key;
+} EncryptedLeaf;
+
+typedef struct {
+    EncryptedLeaf *items;
+    size_t count;
+    size_t cap;
+} EncryptedLeafTable;
+
+static uint32_t encrypt_leaf_once(EncryptedLeafTable *leaves, uint8_t *flat_buf,
+                                  uint32_t rva, uint32_t payload_off, uint32_t sz,
+                                  int *out_count, uint64_t *out_bytes) {
+    for (size_t i = 0; i < leaves->count; ++i) {
+        if (leaves->items[i].rva == rva && leaves->items[i].size == sz) {
+            return leaves->items[i].key;
+        }
+    }
+    uint32_t key = gen_rand_key();
+    crypt_payload(flat_buf + payload_off, sz, key, rva);
+    if (leaves->count == leaves->cap) {
+        size_t new_cap = leaves->cap ? leaves->cap * 2 : 8;
+        EncryptedLeaf *np = (EncryptedLeaf *)realloc(leaves->items, new_cap * sizeof(EncryptedLeaf));
+        if (!np) return key;
+        leaves->items = np;
+        leaves->cap = new_cap;
+    }
+    leaves->items[leaves->count].rva = rva;
+    leaves->items[leaves->count].size = sz;
+    leaves->items[leaves->count].key = key;
+    leaves->count++;
+    (*out_count)++;
+    *out_bytes += sz;
+    return key;
+}
+
 static void walk_rsrc_dir(uint8_t *flat_buf, size_t flat_len,
                           uint32_t rsrc_offset, uint32_t rsrc_size,
                           uint32_t base_rva, uint32_t dir_rel_off,
+                          EncryptedLeafTable *leaves,
                           int *out_count, uint64_t *out_bytes) {
     if (dir_rel_off + 16 > rsrc_size) return;
     uint32_t abs_dir = rsrc_offset + dir_rel_off;
@@ -335,7 +374,7 @@ static void walk_rsrc_dir(uint8_t *flat_buf, size_t flat_len,
 
         if (is_dir) {
             walk_rsrc_dir(flat_buf, flat_len, rsrc_offset, rsrc_size,
-                          base_rva, target, out_count, out_bytes);
+                          base_rva, target, leaves, out_count, out_bytes);
         } else {
             uint32_t leaf_abs = rsrc_offset + target;
             if ((size_t)leaf_abs + 16 > flat_len) continue;
@@ -346,11 +385,9 @@ static void walk_rsrc_dir(uint8_t *flat_buf, size_t flat_len,
             if (rva >= base_rva) {
                 uint32_t payload_off = rva - base_rva;
                 if ((size_t)payload_off + sz <= flat_len) {
-                    uint32_t key = gen_rand_key();
-                    crypt_payload(flat_buf + payload_off, sz, key, rva);
+                    uint32_t key = encrypt_leaf_once(leaves, flat_buf, rva, payload_off, sz,
+                                                     out_count, out_bytes);
                     write_u32(flat_buf, leaf_abs + 12, key);
-                    (*out_count)++;
-                    *out_bytes += sz;
                 }
             }
         }
@@ -711,8 +748,10 @@ int memllvm_pack_pe_buffer_ex(const uint8_t *pe_data, size_t pe_size,
         if (rsrc_size >= 16) {
             int enc_count = 0;
             uint64_t enc_bytes = 0;
+            EncryptedLeafTable leaves = {0};
             walk_rsrc_dir(flat_buf, total_size, rsrc_offset, rsrc_size,
-                          base_rva, 0, &enc_count, &enc_bytes);
+                          base_rva, 0, &leaves, &enc_count, &enc_bytes);
+            free(leaves.items);
             if (enc_count > 0) {
                 printf("  [+] Resources: Encrypted %d leaf payloads (%llu bytes) with independent random keys\n",
                        enc_count, (unsigned long long)enc_bytes);

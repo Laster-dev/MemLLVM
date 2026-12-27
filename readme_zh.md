@@ -37,7 +37,7 @@ flowchart TD
     Src["现代 C / C++20 源码"] --> Front["标准 clang-cl -flto=thin（零前端插件，并行输出 Bitcode）"]
     Front --> LD
 
-    subgraph LD["memllvm-ld.exe 统一链接与打包驱动（单进程内存闭环，零 .exe 落盘）"]
+    subgraph LD["memllvm-ld.exe 统一链接与打包驱动（单进程内存闭环，直接产出 .bin，可选可运行 exe）"]
         direction TB
         L1["1. 全程序 ThinLTO 索引、死函数裁剪与跨 TU 内联"] --> L2["2. 内容哈希增量缓存（FNV-1a，仅重编改动模块）"]
         L2 --> L3["3. 内嵌 MemLLVM 8 阶段 IR Pass（动态 API 懒加载缓存、栈池加密、TLS/异常改写）"]
@@ -141,12 +141,13 @@ clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
 </details>
 
 <details>
-<summary><b>2. 无加载器环境下的 4 大架构边界与规范</b></summary>
+<summary><b>2. 无加载器环境下的架构边界与规范</b></summary>
 
 1. **模块身份与路径割裂**：裸内存载荷没有独立 `HMODULE`，`GetModuleHandle(NULL)` / `GetModuleFileName(NULL)` 返回的是**宿主进程**路径，相对路径依赖宿主 CWD；资产路径应显式传参或内联打包。
 2. **单入口纯 x64 模型**：产物为单入口 Windows x64 执行体（无 DLL 导出表 EAT，不支持 x86 / ARM64）。
 3. **宿主生命周期耦合**：调用 `exit()` / `abort()` 会触发 `ExitProcess` 连带杀掉宿主进程；嵌入场景请通过 `main()` 正常 `return` 或调用 `ExitThread`。
 4. **系统防护机制**：扁平镜像需要可执行内存页（且当前同块包含可写 `.data`/`.bss`）；若宿主开启严格 CFG（`0xC0000409`）需注册 `SetProcessValidCallTargets`，开启 ACG 则禁止动态分配可执行页。
+5. **入口参数与工具运行库**：入口直接提升为 `main`/`wWinMain`，`main(int argc, char** argv)` 拿不到有效的 `argc/argv`，需要命令行时请调用 `GetCommandLineA/W`。另外 `Tools/memllvm-ld.exe` 依赖 `MSVCP140.dll` / `VCRUNTIME140*.dll`（VC++ 2015-2022 运行库），纯净机器请先安装 Redistributable。
 
 </details>
 

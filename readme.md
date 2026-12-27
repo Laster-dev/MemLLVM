@@ -37,7 +37,7 @@ flowchart TD
     Src["Modern C / C++20 Source Code"] --> Front["Standard clang-cl -flto=thin (Zero Front-End Plugin, Parallel Bitcode)"]
     Front --> LD
 
-    subgraph LD["memllvm-ld.exe Unified Link & Pack Driver (In-Process, Zero .exe on Disk)"]
+    subgraph LD["memllvm-ld.exe Unified Link & Pack Driver (In-Process .bin Emission + Optional Runnable .exe)"]
         direction TB
         L1["1. Whole-Program ThinLTO Index, Dead-Function Elimination & Cross-TU Inlining"] --> L2["2. Content-Addressed Incremental Cache (FNV-1a, Rebuilds Modified Modules Only)"]
         L2 --> L3["3. Embedded MemLLVM 8-Stage IR Passes (Lazy API Cache Thunks, Stack String Pool, TLS/EH)"]
@@ -141,12 +141,13 @@ clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
 </details>
 
 <details>
-<summary><b>2. Architectural Boundaries & Best Practices (4 Real-World Constraints)</b></summary>
+<summary><b>2. Architectural Boundaries & Best Practices</b></summary>
 
 1. **Module Identity & Paths**: In loaderless execution, `GetModuleHandle(NULL)` / `GetModuleFileName(NULL)` returns the **host process** path and relative paths resolve against the host's CWD. Pass asset paths explicitly or embed assets inline.
 2. **Single-Entry x64 Only**: Generates a single-entry position-independent Windows x64 executable payload (no DLL Export Address Table, no x86/ARM64).
 3. **Host Lifecycle Coupling**: Calling `exit()` / `abort()` calls `ExitProcess` and terminates the host process. Return cleanly from `main()` or call `ExitThread` in embedded hosts.
 4. **OS Mitigations**: Flat images require executable pages (and writable `.data`/`.bss` inside the flat layout). Strict host CFG (`0xC0000409`) requires `SetProcessValidCallTargets`; ACG blocks dynamic executable allocation.
+5. **Entry Arguments & Tool Runtime**: The entry point is promoted directly to `main`/`wWinMain`, so `main(int argc, char** argv)` does not receive valid arguments; use `GetCommandLineA/W` when a command line is needed. `Tools/memllvm-ld.exe` also depends on `MSVCP140.dll` / `VCRUNTIME140*.dll` (VC++ 2015-2022 Redistributable).
 
 </details>
 

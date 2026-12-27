@@ -35,6 +35,7 @@ def resolve_llvm_tool(tool_name):
 
 CLANG_CL = resolve_llvm_tool("clang-cl")
 LLD_LINK = resolve_llvm_tool("lld-link")
+MEMLLVM_LD = os.path.join(REPO_ROOT, "Tools", "memllvm-ld.exe")
 
 PLUGIN_DLL = os.environ.get("PLUGIN_DLL")
 if not PLUGIN_DLL or not os.path.exists(PLUGIN_DLL):
@@ -94,28 +95,26 @@ def main():
 
     # 2. Link with MemLLVM-LTL
     link_cmd = [
-        LLD_LINK, "/nologo", "/nodefaultlib",
+        MEMLLVM_LD, "/nologo", "/nodefaultlib",
         "/entry:main", "/subsystem:console",
         "/opt:ref", "/opt:icf",
-        "/align:4096",
         "/merge:.rdata=.text",
+        f"/memllvm-out:{SQLITE_BIN}",
+        "/memllvm-keep-pe",
         f"/out:{SQLITE_EXE}",
         SHELL_OBJ,
         LTL_LIB
     ]
 
-    print("[*] Linking sqlite3.exe with ltl.lib...")
+    print("[*] Linking sqlite3.exe with memllvm-ld...")
     res = subprocess.run(link_cmd)
     if res.returncode != 0:
         print("[-] Linking failed!")
         return 1
 
-    # 3. Extract flat binary
-    print("[*] Extracting flat binary sqlite3.bin...")
-    extract_cmd = [sys.executable, EXTRACT_BIN, SQLITE_EXE, SQLITE_BIN]
-    res = subprocess.run(extract_cmd)
-    if res.returncode != 0:
-        print("[-] Extracting flat binary failed!")
+    # 3. Flat binary was emitted by memllvm-ld
+    if not os.path.exists(SQLITE_BIN):
+        print("[-] Flat binary was not produced!")
         return 1
 
     # Copy to release_artifacts directory if present

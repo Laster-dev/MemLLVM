@@ -60,6 +60,64 @@ jobs:
             Write-Host ("[+] VALID : {0,-32} ({1,8:F2} KB)" -f $bin, ($len / 1024.0))
           }
 
+  check-prebuilt-sync:
+    name: Verify Prebuilt Binaries Match Sources
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check prebuilt driver/plugin are not older than their sources
+        shell: bash
+        run: |
+          set -e
+          driver_src=$(git log -1 --format=%ct -- Tools/memllvm-ld/memllvm_ld.cpp Tools/memllvm_pack.c Tools/memllvm_pack_lib.h MemLLVM)
+          driver_bin=$(git log -1 --format=%ct -- Tools/memllvm-ld.exe)
+          if [ "$driver_src" -gt "$driver_bin" ]; then
+            echo "::error::Tools/memllvm-ld.exe is older than its source; rebuild it with the pinned LLVM 22 dev toolchain."
+            exit 1
+          fi
+          plugin_src=$(git log -1 --format=%ct -- MemLLVM)
+          plugin_bin=$(git log -1 --format=%ct -- release_artifacts/MemLLVM.dll)
+          if [ "$plugin_src" -gt "$plugin_bin" ]; then
+            echo "::error::release_artifacts/MemLLVM.dll is older than MemLLVM sources; rebuild the plugin."
+            exit 1
+          fi
+          echo "[+] Prebuilt binaries are in sync with their sources."
+
+  test-regression:
+    name: Run Modern C/C++ Regression Suite (27 Tests)
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Unpack Pinned Plugin-Compatible LLVM Toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = "C:\LLVM-22-plugin"
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          Expand-Archive -Path "release_artifacts/clang-plugin-toolchain.zip" -DestinationPath $dest -Force
+          $cc = Join-Path $dest "bin\clang-cl.exe"
+          if (-not (Test-Path $cc)) { throw "clang-cl.exe missing after unpack" }
+          Add-Content $env:GITHUB_PATH (Join-Path $dest "bin")
+
+      - name: Stage Plugin DLL at bin/
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path "bin" -Force | Out-Null
+          Copy-Item "release_artifacts/MemLLVM.dll" "bin/MemLLVM.dll" -Force
+          Write-Host "[+] Staged bin/MemLLVM.dll ($((Get-Item 'bin/MemLLVM.dll').Length) bytes)"
+
+      - name: Run 27-Test Regression Suite
+        shell: cmd
+        run: tests/run_cpp_tests.bat
+
   test-mimikatz:
     name: Build mimikatz Flat Binary
     runs-on: windows-2022

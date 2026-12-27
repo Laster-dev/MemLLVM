@@ -81,6 +81,7 @@ def resolve_rc_and_sdk_includes():
 
 CLANG_CL = resolve_llvm_tool("clang-cl")
 LLD_LINK = resolve_llvm_tool("lld-link")
+MEMLLVM_LD = os.path.join(REPO_ROOT, "Tools", "memllvm-ld.exe")
 RC_EXE, UM_INC, SHARED_INC = resolve_rc_and_sdk_includes()
 
 PLUGIN_DLL = os.environ.get("PLUGIN_DLL")
@@ -164,11 +165,12 @@ def main():
     # 3. Link executable
     print("\n[*] [Stage 3/4] Linking winmine.exe with ltl.lib & winmine.res...")
     link_cmd = [
-        LLD_LINK, "/nologo", "/nodefaultlib",
+        MEMLLVM_LD, "/nologo", "/nodefaultlib",
         "/entry:main", "/subsystem:windows",
         "/opt:ref", "/opt:icf",
-        "/align:4096",
         "/merge:.rdata=.text",
+        f"/memllvm-out:{WINMINE_BIN}",
+        "/memllvm-keep-pe",
         f"/out:{WINMINE_EXE}",
         MAIN_OBJ, DIALOG_OBJ, WINMINE_RES,
         LTL_LIB
@@ -178,12 +180,9 @@ def main():
         print("[-] Linking failed!")
         return 1
 
-    # 4. Extract flat binary
-    print("\n[*] [Stage 4/4] Extracting flat position-independent binary (winmine.bin)...")
-    extract_cmd = [sys.executable, EXTRACT_BIN, WINMINE_EXE, WINMINE_BIN]
-    res = subprocess.run(extract_cmd)
-    if res.returncode != 0:
-        print("[-] Extracting flat binary failed!")
+    # 4. Flat binary was emitted by memllvm-ld
+    if not os.path.exists(WINMINE_BIN):
+        print("[-] Flat binary was not produced!")
         return 1
 
     # Mirror to release_artifacts

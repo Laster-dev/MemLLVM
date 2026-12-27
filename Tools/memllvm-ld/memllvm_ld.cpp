@@ -48,6 +48,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -204,10 +207,13 @@ static std::string ensureSessionSeed(const std::string &cacheDir, const std::str
   }
 
   std::string seedFile = cacheDir + "\\session.seed";
-  {
+  auto readSeedFile = [&](std::string &existing) -> bool {
     std::ifstream in(seedFile);
+    return in && (in >> existing) && !existing.empty();
+  };
+  {
     std::string existing;
-    if (in && (in >> existing) && !existing.empty()) {
+    if (readSeedFile(existing)) {
       _putenv_s("MEMLLVM_HASH_SEED", existing.c_str());
       return existing;
     }
@@ -219,8 +225,16 @@ static std::string ensureSessionSeed(const std::string &cacheDir, const std::str
   std::snprintf(buf, sizeof(buf), "0x%08X", seedVal);
   std::string seedStr(buf);
 
-  std::ofstream out(seedFile, std::ios::trunc);
-  if (out) out << seedStr << "\n";
+  std::string seedLine = seedStr + "\n";
+  int fd = _open(seedFile.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_TEXT,
+                 _S_IREAD | _S_IWRITE);
+  if (fd >= 0) {
+    _write(fd, seedLine.c_str(), (unsigned)seedLine.size());
+    _close(fd);
+  } else {
+    std::string existing;
+    if (readSeedFile(existing)) seedStr = existing;
+  }
   _putenv_s("MEMLLVM_HASH_SEED", seedStr.c_str());
   return seedStr;
 }
@@ -679,7 +693,13 @@ int main(int argc, char **argv) {
   // members that collide with ltl's strong runtime shims (e.g. GetStdHandle).
   OwnedArgs.erase(
       std::remove_if(OwnedArgs.begin(), OwnedArgs.end(),
-                     [](const std::string &A) { return isSystemImportLib(A); }),
+                     [](const std::string &A) {
+                       if (isSystemImportLib(A)) return true;
+                       if (startsWithCI(A, "/DEFAULTLIB:") || startsWithCI(A, "-DEFAULTLIB:")) {
+                         return isSystemImportLib(llvm::StringRef(A).drop_front(12));
+                       }
+                       return false;
+                     }),
       OwnedArgs.end());
 
   std::string FinalBinPath;
