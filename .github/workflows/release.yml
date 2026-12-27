@@ -2,8 +2,8 @@ name: Automated Release Build
 
 on:
   push:
-    branches: [ "**" ]
-    tags: [ "**" ]
+    branches: [ master, main ]
+    tags: [ "v*" ]
   workflow_dispatch:
 
 permissions:
@@ -21,10 +21,10 @@ jobs:
     name: Build mimikatz Flat Binary
     if: |
       github.event_name == 'workflow_dispatch' ||
-      contains(github.event.head_commit.message, 'release') ||
-      contains(github.event.head_commit.message, 'Release') ||
-      contains(github.ref, 'release') ||
-      contains(github.ref, 'Release')
+      startsWith(github.ref, 'refs/tags/') ||
+      ((startsWith(github.ref, 'refs/heads/master') || startsWith(github.ref, 'refs/heads/main')) &&
+       (startsWith(github.event.head_commit.message, 'release') ||
+        startsWith(github.event.head_commit.message, 'Release')))
     runs-on: windows-2022
 
     steps:
@@ -111,10 +111,10 @@ jobs:
     name: Build Flat Binary Examples Suite
     if: |
       github.event_name == 'workflow_dispatch' ||
-      contains(github.event.head_commit.message, 'release') ||
-      contains(github.event.head_commit.message, 'Release') ||
-      contains(github.ref, 'release') ||
-      contains(github.ref, 'Release')
+      startsWith(github.ref, 'refs/tags/') ||
+      ((startsWith(github.ref, 'refs/heads/master') || startsWith(github.ref, 'refs/heads/main')) &&
+       (startsWith(github.event.head_commit.message, 'release') ||
+        startsWith(github.event.head_commit.message, 'Release')))
     runs-on: windows-2022
 
     steps:
@@ -206,10 +206,10 @@ jobs:
     needs: [build-mimikatz, build-examples]
     if: |
       github.event_name == 'workflow_dispatch' ||
-      contains(github.event.head_commit.message, 'release') ||
-      contains(github.event.head_commit.message, 'Release') ||
-      contains(github.ref, 'release') ||
-      contains(github.ref, 'Release')
+      startsWith(github.ref, 'refs/tags/') ||
+      ((startsWith(github.ref, 'refs/heads/master') || startsWith(github.ref, 'refs/heads/main')) &&
+       (startsWith(github.event.head_commit.message, 'release') ||
+        startsWith(github.event.head_commit.message, 'Release')))
     runs-on: windows-2022
 
     steps:
@@ -388,6 +388,7 @@ jobs:
             - **Fixed ThinLTO index-link duplicate symbol failures** (e.g. `GetStdHandle` defined by both `ltl.lib` and `kernel32.lib` when projects link the default Windows import libraries): the throwaway index link now tolerates multiple definitions, so MemLLVM passes run and rewrite those imports to dynamic PEB resolution.
             - **Second audit fixes**: atomic `session.seed` creation for shared ThinLTO caches, shared `.rsrc` payloads encrypted once, `/DEFAULTLIB:` system imports filtered, all example build scripts unified on `memllvm-ld.exe`, CI now runs the 27-test regression suite and verifies prebuilt binaries are newer than their sources, and `release_artifacts/MemLLVM.dll` was rebuilt from current sources. Note: `Tools/memllvm-ld.exe` requires the VC++ 2015-2022 Redistributable (`MSVCP140.dll` / `VCRUNTIME140*.dll`).
             - **Hardening from the code audit**: `memllvm-ld` filters out Windows system import libraries (flat images have no IAT, so they only cause shim-symbol collisions), includes its own build timestamp in the ThinLTO cache key so SDK upgrades never reuse stale Pass output, writes the runnable PE before packing the `.bin`, and the MSBuild fallback without `memllvm-ld.exe` no longer passes unknown `/memllvm-out` to `lld-link`. `MemLLVMKeepPE` is now honored and defaults to true so Visual Studio projects get a runnable `.exe` plus a compact `.bin`.
+            - **Third audit fixes**: rebuilt `Tools/SCLoader.exe` with sparse-v1 support and `Tools/memllvm_pack.exe` with the shared `.rsrc` payload fix; hardened ThinLTO shared-cache temp publishing and session seed locking; fixed `scloader_cli` pipe draining, atomic thread-safe local statics, ordinal forwarder resolution, and resource traversal limits; expanded prebuilt sync checks and restricted release triggers to default-branch release commits or version tags.
             - **Examples and regression tests**: direct `lld-link` invocations in the example and test build scripts now use `/align:4096`, so every generated `.exe` can be launched directly on Windows.
 
             ---

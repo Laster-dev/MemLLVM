@@ -111,7 +111,7 @@ clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
 
 | Variable | Values | Default | Effect |
 | :--- | :---: | :---: | :--- |
-| `MEMLLVM_STRING_ENCRYPT` | `1` / `2` / `0` | `1` | `1`: Compound stack pool JIT decrypt + wipe (~+5.2% size); `2`: Encrypt all strings including `<= 2` bytes; `0`: Disable `StackStringPass`. |
+| `MEMLLVM_STRING_ENCRYPT` | `1` / `2` / `0` | `0` | `1`: Compound stack pool JIT decrypt + wipe (~+5.2% size); `2`: Encrypt all strings including `<= 2` bytes; `0`: Disable `StackStringPass`. |
 | `MEMLLVM_HASH_SEED` | `0x<hex>` / `<int>` | Auto | Fixed 32-bit seed for API hash parameters (`Seed`, `ROT`, `MUL`, `XOR`). Auto-derives and caches per directory in `%LOCALAPPDATA%\MemLLVM\` when unset. |
 | `MEMLLVM_VERBOSE` | `1` / `0` | `0` | Prints detailed compile-time IR transformation diagnostics. |
 | `MEMLLVM_DISABLE_AUTO_LOADLIBRARY` | `1` / `0` | `0` | Disables automatic subsystem `LoadLibraryA` injection at entry / TU init. |
@@ -148,6 +148,8 @@ clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
 3. **Host Lifecycle Coupling**: Calling `exit()` / `abort()` calls `ExitProcess` and terminates the host process. Return cleanly from `main()` or call `ExitThread` in embedded hosts.
 4. **OS Mitigations**: Flat images require executable pages (and writable `.data`/`.bss` inside the flat layout). Strict host CFG (`0xC0000409`) requires `SetProcessValidCallTargets`; ACG blocks dynamic executable allocation.
 5. **Entry Arguments & Tool Runtime**: The entry point is promoted directly to `main`/`wWinMain`, so `main(int argc, char** argv)` does not receive valid arguments; use `GetCommandLineA/W` when a command line is needed. `Tools/memllvm-ld.exe` also depends on `MSVCP140.dll` / `VCRUNTIME140*.dll` (VC++ 2015-2022 Redistributable).
+6. **Stack String Pool Lifetime**: When `MEMLLVM_STRING_ENCRYPT` is enabled, string constants are decrypted into a function-local stack pool and wiped on return. Do not pass such pointers to APIs that retain them beyond the call (for example window classes or global callback tables); copy them first.
+7. **LockResource Buffer Cache**: Encrypted `.rsrc` payloads are decrypted into a 16-slot per-process cache; holding more than 16 distinct `LockResource` pointers at once can invalidate older buffers.
 
 </details>
 

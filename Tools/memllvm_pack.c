@@ -352,7 +352,9 @@ static void walk_rsrc_dir(uint8_t *flat_buf, size_t flat_len,
                           uint32_t rsrc_offset, uint32_t rsrc_size,
                           uint32_t base_rva, uint32_t dir_rel_off,
                           EncryptedLeafTable *leaves,
-                          int *out_count, uint64_t *out_bytes) {
+                          int *out_count, uint64_t *out_bytes,
+                          int depth) {
+    if (depth > 8) return;
     if (dir_rel_off + 16 > rsrc_size) return;
     uint32_t abs_dir = rsrc_offset + dir_rel_off;
     if ((size_t)abs_dir + 16 > flat_len) return;
@@ -374,7 +376,7 @@ static void walk_rsrc_dir(uint8_t *flat_buf, size_t flat_len,
 
         if (is_dir) {
             walk_rsrc_dir(flat_buf, flat_len, rsrc_offset, rsrc_size,
-                          base_rva, target, leaves, out_count, out_bytes);
+                          base_rva, target, leaves, out_count, out_bytes, depth + 1);
         } else {
             uint32_t leaf_abs = rsrc_offset + target;
             if ((size_t)leaf_abs + 16 > flat_len) continue;
@@ -750,7 +752,7 @@ int memllvm_pack_pe_buffer_ex(const uint8_t *pe_data, size_t pe_size,
             uint64_t enc_bytes = 0;
             EncryptedLeafTable leaves = {0};
             walk_rsrc_dir(flat_buf, total_size, rsrc_offset, rsrc_size,
-                          base_rva, 0, &leaves, &enc_count, &enc_bytes);
+                          base_rva, 0, &leaves, &enc_count, &enc_bytes, 0);
             free(leaves.items);
             if (enc_count > 0) {
                 printf("  [+] Resources: Encrypted %d leaf payloads (%llu bytes) with independent random keys\n",

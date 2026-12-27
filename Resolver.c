@@ -171,6 +171,28 @@ void *MemLLVM_FindHashAsm(uint8_t *base, uint32_t hash, uint32_t loadlib_hash) {
   );
 }
 
+__attribute__((minsize))
+static void *memllvm_resolve_ordinal_forwarder(uint8_t *mod, uint32_t fn_rva) {
+  const char *fwd = (const char *)(mod + fn_rva);
+  char dll[64];
+  int i = 0;
+  while (fwd[i] && fwd[i] != '.' && i < 63) {
+    dll[i] = fwd[i];
+    i++;
+  }
+  if (fwd[i] != '.' || i == 0) return 0;
+  dll[i] = 0;
+  const char *fn = fwd + i + 1;
+  if (!*fn) return 0;
+  typedef void *(__stdcall *PFN_LoadLibraryA)(const char *);
+  PFN_LoadLibraryA loadlib = (PFN_LoadLibraryA)MemLLVM_FindHashAsm(
+      0, g_memllvm_hash_loadlibrarya, g_memllvm_hash_loadlibrarya);
+  if (!loadlib) return 0;
+  uint8_t *target = (uint8_t *)loadlib(dll);
+  if (!target) return 0;
+  return MemLLVM_FindHashAsm(target, MemLLVM_HashAnsi(fn), g_memllvm_hash_loadlibrarya);
+}
+
 __attribute__((noinline, minsize))
 static void *memllvm_find_ordinal(uint8_t *base, uint32_t ordinal) {
   if (!ordinal) return 0;
@@ -199,7 +221,8 @@ static void *memllvm_find_ordinal(uint8_t *base, uint32_t ordinal) {
           uint32_t fn_rva = ((uint32_t *)(mod + *(uint32_t *)(dir + 0x1C)))[idx];
           if (fn_rva) {
             if ((uint32_t)(fn_rva - exp_rva) >= exp_sz)
-              return mod + fn_rva;
+              return memllvm_resolve_ordinal_forwarder(mod, fn_rva);
+            return mod + fn_rva;
           }
         }
       }

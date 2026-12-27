@@ -145,21 +145,34 @@ PreservedAnalyses StlStubPass::run(Module &M, ModuleAnalysisManager &MAM) {
       F->setComdat(C);
       F->setLinkage(GlobalValue::LinkOnceODRLinkage);
 
-      BasicBlock *BB = BasicBlock::Create(Ctx, "entry", F);
-      BasicBlock *SetBB = BasicBlock::Create(Ctx, "init", F);
-      BasicBlock *RetBB = BasicBlock::Create(Ctx, "done", F);
+      BasicBlock *EntryBB = BasicBlock::Create(Ctx, "entry", F);
+      BasicBlock *LoopBB = BasicBlock::Create(Ctx, "loop", F);
+      BasicBlock *TryWinBB = BasicBlock::Create(Ctx, "try_win", F);
+      BasicBlock *WaitBB = BasicBlock::Create(Ctx, "wait", F);
+      BasicBlock *DoneBB = BasicBlock::Create(Ctx, "done", F);
 
-      IRBuilder<> B(BB);
+      IRBuilder<> B(EntryBB);
       Value *pOnce = F->getArg(0);
-      Value *Val = B.CreateLoad(Int32Ty, pOnce);
-      Value *IsZero = B.CreateICmpEQ(Val, ConstantInt::get(Int32Ty, 0));
-      B.CreateCondBr(IsZero, SetBB, RetBB);
+      B.CreateBr(LoopBB);
 
-      B.SetInsertPoint(SetBB);
-      B.CreateStore(ConstantInt::get(Int32Ty, -1), pOnce);
-      B.CreateBr(RetBB);
+      B.SetInsertPoint(LoopBB);
+      LoadInst *Guard = B.CreateLoad(Int32Ty, pOnce, "guard");
+      Guard->setAtomic(AtomicOrdering::Acquire);
+      Value *IsZero = B.CreateICmpEQ(Guard, ConstantInt::get(Int32Ty, 0));
+      Value *IsOne = B.CreateICmpEQ(Guard, ConstantInt::get(Int32Ty, 1));
+      B.CreateCondBr(IsZero, TryWinBB, WaitBB);
 
-      B.SetInsertPoint(RetBB);
+      B.SetInsertPoint(TryWinBB);
+      AtomicCmpXchgInst *Cmp = B.CreateAtomicCmpXchg(
+          pOnce, ConstantInt::get(Int32Ty, 0), ConstantInt::get(Int32Ty, -1),
+          Align(4), AtomicOrdering::AcquireRelease, AtomicOrdering::Monotonic);
+      Value *Won = B.CreateExtractValue(Cmp, 1);
+      B.CreateCondBr(Won, DoneBB, LoopBB);
+
+      B.SetInsertPoint(WaitBB);
+      B.CreateCondBr(IsOne, DoneBB, LoopBB);
+
+      B.SetInsertPoint(DoneBB);
       B.CreateRetVoid();
       Changed = true;
       errs() << "[MemLLVM] StlStubPass: Synthesized _Init_thread_header\n";
@@ -176,9 +189,11 @@ PreservedAnalyses StlStubPass::run(Module &M, ModuleAnalysisManager &MAM) {
       BasicBlock *BB = BasicBlock::Create(Ctx, "entry", F);
       IRBuilder<> B(BB);
       Value *pOnce = F->getArg(0);
-      B.CreateStore(ConstantInt::get(Int32Ty, 1), pOnce);
+      StoreInst *Store = B.CreateStore(ConstantInt::get(Int32Ty, 1), pOnce);
+      Store->setAtomic(AtomicOrdering::Release);
       if (GlobalVariable *EpochGV = M.getGlobalVariable("_Init_thread_epoch")) {
-        B.CreateStore(ConstantInt::get(Int32Ty, 1), EpochGV);
+        StoreInst *EpochStore = B.CreateStore(ConstantInt::get(Int32Ty, 1), EpochGV);
+        EpochStore->setAtomic(AtomicOrdering::Release);
       }
       B.CreateRetVoid();
       Changed = true;
@@ -196,7 +211,8 @@ PreservedAnalyses StlStubPass::run(Module &M, ModuleAnalysisManager &MAM) {
       BasicBlock *BB = BasicBlock::Create(Ctx, "entry", F);
       IRBuilder<> B(BB);
       Value *pOnce = F->getArg(0);
-      B.CreateStore(ConstantInt::get(Int32Ty, 0), pOnce);
+      StoreInst *Store = B.CreateStore(ConstantInt::get(Int32Ty, 0), pOnce);
+      Store->setAtomic(AtomicOrdering::Release);
       B.CreateRetVoid();
       Changed = true;
       errs() << "[MemLLVM] StlStubPass: Synthesized _Init_thread_abort\n";

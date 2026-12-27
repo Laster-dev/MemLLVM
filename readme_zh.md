@@ -111,7 +111,7 @@ clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
 
 | 环境变量 | 可选值 | 默认值 | 说明 |
 | :--- | :---: | :---: | :--- |
-| `MEMLLVM_STRING_ENCRYPT` | `1` / `2` / `0` | `1` | `1`：复合栈缓冲池 JIT 解密并抹零（体积约 +5.2%）；`2`：强制加密含 `<= 2` 字节在内的全部常量；`0`：关闭 `StackStringPass`。 |
+| `MEMLLVM_STRING_ENCRYPT` | `1` / `2` / `0` | `0` | `1`：复合栈缓冲池 JIT 解密并抹零（体积约 +5.2%）；`2`：强制加密含 `<= 2` 字节在内的全部常量；`0`：关闭 `StackStringPass`。 |
 | `MEMLLVM_HASH_SEED` | `0x<hex>` / `<int>` | 自动随机 | 显式锁定 API 多态哈希参数（`Seed`、`ROT`、`MUL`、`XOR`）；未设置时按目录生成并缓存于 `%LOCALAPPDATA%\MemLLVM\`。 |
 | `MEMLLVM_VERBOSE` | `1` / `0` | `0` | 打印字符串加密、API 解析与 DLL 注入详细编译日志。 |
 | `MEMLLVM_DISABLE_AUTO_LOADLIBRARY` | `1` / `0` | `0` | 禁用在入口点 / TU 初始化阶段自动注入 `LoadLibraryA`。 |
@@ -148,6 +148,8 @@ clang-cl /c /O2 /MT /GS- /GR- /clang:-flto=thin ^
 3. **宿主生命周期耦合**：调用 `exit()` / `abort()` 会触发 `ExitProcess` 连带杀掉宿主进程；嵌入场景请通过 `main()` 正常 `return` 或调用 `ExitThread`。
 4. **系统防护机制**：扁平镜像需要可执行内存页（且当前同块包含可写 `.data`/`.bss`）；若宿主开启严格 CFG（`0xC0000409`）需注册 `SetProcessValidCallTargets`，开启 ACG 则禁止动态分配可执行页。
 5. **入口参数与工具运行库**：入口直接提升为 `main`/`wWinMain`，`main(int argc, char** argv)` 拿不到有效的 `argc/argv`，需要命令行时请调用 `GetCommandLineA/W`。另外 `Tools/memllvm-ld.exe` 依赖 `MSVCP140.dll` / `VCRUNTIME140*.dll`（VC++ 2015-2022 运行库），纯净机器请先安装 Redistributable。
+6. **栈字符串池生命周期**：开启 `MEMLLVM_STRING_ENCRYPT` 后，字符串常量会解密到函数栈池并在返回前抹零。不要把这类指针交给会长期保存的 API（如窗口类注册、全局回调表），需要时请先复制。
+7. **LockResource 缓冲缓存**：加密 `.rsrc` payload 解密到每进程 16 槽缓存；同时持有超过 16 个不同的 `LockResource` 指针可能导致更早的缓冲失效。
 
 </details>
 

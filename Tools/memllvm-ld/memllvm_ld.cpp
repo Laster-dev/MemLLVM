@@ -85,6 +85,9 @@ static std::string replaceExtWithExe(llvm::StringRef path) {
   if (endsWithCI(path, ".bin")) {
     return (path.drop_back(4) + ".exe").str();
   }
+  if (endsWithCI(path, ".mbin")) {
+    return (path.drop_back(5) + ".exe").str();
+  }
   if (endsWithCI(path, ".exe") || endsWithCI(path, ".dll")) {
     return path.str();
   }
@@ -211,12 +214,32 @@ static std::string ensureSessionSeed(const std::string &cacheDir, const std::str
     std::ifstream in(seedFile);
     return in && (in >> existing) && !existing.empty();
   };
-  {
-    std::string existing;
-    if (readSeedFile(existing)) {
-      _putenv_s("MEMLLVM_HASH_SEED", existing.c_str());
-      return existing;
+
+  uint64_t dirHash = 0xCBF29CE484222325ULL;
+  dirHash = fnv1aUpdate(dirHash, cacheDir.data(), cacheDir.size());
+  std::string mutexName = "Local\\MemLLVM_LD_Seed_" + hexU64(dirHash);
+  HANDLE hMutex = CreateMutexA(nullptr, FALSE, mutexName.c_str());
+  bool haveLock = false;
+  if (hMutex) {
+    DWORD wait = WaitForSingleObject(hMutex, 30000);
+    haveLock = (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED);
+  }
+  auto releaseLock = [&]() {
+    if (haveLock) {
+      ReleaseMutex(hMutex);
+      haveLock = false;
     }
+    if (hMutex) {
+      CloseHandle(hMutex);
+      hMutex = nullptr;
+    }
+  };
+
+  std::string existing;
+  if (readSeedFile(existing)) {
+    _putenv_s("MEMLLVM_HASH_SEED", existing.c_str());
+    releaseLock();
+    return existing;
   }
 
   std::random_device rd;
@@ -224,18 +247,32 @@ static std::string ensureSessionSeed(const std::string &cacheDir, const std::str
   char buf[32];
   std::snprintf(buf, sizeof(buf), "0x%08X", seedVal);
   std::string seedStr(buf);
-
   std::string seedLine = seedStr + "\n";
-  int fd = _open(seedFile.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_TEXT,
-                 _S_IREAD | _S_IWRITE);
-  if (fd >= 0) {
-    _write(fd, seedLine.c_str(), (unsigned)seedLine.size());
-    _close(fd);
-  } else {
-    std::string existing;
-    if (readSeedFile(existing)) seedStr = existing;
+
+  std::string tmpSeed = seedFile + ".tmp." + std::to_string(GetCurrentProcessId()) + "." +
+                        std::to_string(GetCurrentThreadId());
+  bool wrote = false;
+  if (FILE *f = std::fopen(tmpSeed.c_str(), "wb")) {
+    wrote = std::fwrite(seedLine.data(), 1, seedLine.size(), f) == seedLine.size();
+    std::fflush(f);
+    std::fclose(f);
   }
+  if (wrote) {
+    if (MoveFileExA(tmpSeed.c_str(), seedFile.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+      // published
+    } else if (readSeedFile(existing)) {
+      seedStr = existing;
+    }
+    std::remove(tmpSeed.c_str());
+  } else {
+    std::remove(tmpSeed.c_str());
+    if (readSeedFile(existing)) {
+      seedStr = existing;
+    }
+  }
+
   _putenv_s("MEMLLVM_HASH_SEED", seedStr.c_str());
+  releaseLock();
   return seedStr;
 }
 
@@ -492,7 +529,8 @@ static bool runInProcessThinLTOBackend(
   Conf.Options.FunctionSections = true;
   Conf.Options.DataSections = true;
 
-  std::string TmpOut = outObjPath + ".tmp." + std::to_string(taskId);
+  std::string TmpOut = outObjPath + ".tmp." + std::to_string(GetCurrentProcessId()) + "." +
+                       std::to_string(GetCurrentThreadId()) + "." + std::to_string(taskId);
   auto AddStream = [&](size_t, const llvm::Twine &)
       -> llvm::Expected<std::unique_ptr<llvm::CachedFileStream>> {
     std::error_code EC;
@@ -574,13 +612,11 @@ static bool runInProcessThinLTOBackend(
     }
   }
 
-  std::error_code EC = llvm::sys::fs::rename(TmpOut, outObjPath);
-  if (EC) {
-    llvm::sys::fs::remove(outObjPath);
-    EC = llvm::sys::fs::rename(TmpOut, outObjPath);
-    if (EC) {
+  if (!MoveFileExA(TmpOut.c_str(), outObjPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    bool HavePublished = llvm::sys::fs::exists(outObjPath);
+    llvm::sys::fs::remove(TmpOut);
+    if (!HavePublished) {
       llvm::errs() << "[-] memllvm-ld: failed to commit cached object " << outObjPath << "\n";
-      llvm::sys::fs::remove(TmpOut);
       return false;
     }
   }

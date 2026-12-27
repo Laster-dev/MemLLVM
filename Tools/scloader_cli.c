@@ -72,6 +72,35 @@ static void OutFmt(const char *fmt, ...)
     Out(buf);
 }
 
+typedef struct OutputCapture {
+    unsigned char *data;
+    size_t len;
+    size_t cap;
+    HANDLE hRead;
+} OutputCapture;
+
+static DWORD WINAPI OutputReaderThread(LPVOID param)
+{
+    OutputCapture *cap = (OutputCapture *)param;
+    char chunk[8192];
+    for (;;) {
+        DWORD got = 0;
+        if (!ReadFile(cap->hRead, chunk, sizeof(chunk), &got, NULL) || got == 0)
+            break;
+        if (cap->len + got > cap->cap) {
+            size_t new_cap = cap->cap ? cap->cap * 2 : 8192;
+            while (new_cap < cap->len + got) new_cap *= 2;
+            unsigned char *np = (unsigned char *)realloc(cap->data, new_cap);
+            if (!np) break;
+            cap->data = np;
+            cap->cap = new_cap;
+        }
+        memcpy(cap->data + cap->len, chunk, got);
+        cap->len += got;
+    }
+    return 0;
+}
+
 typedef struct LoadedPayloadInfo {
     size_t file_size;
     size_t memory_size;
@@ -221,6 +250,8 @@ int main(int argc, char **argv)
     const char *load_err = NULL;
     SECURITY_ATTRIBUTES sa;
     HANDLE hThread;
+    HANDLE hOutputReader = NULL;
+    OutputCapture capture;
     DWORD wait_result, exit_code = 0, total = 0;
     ULONGLONG t0, t1;
 
@@ -336,6 +367,14 @@ int main(int argc, char **argv)
     }
     SetHandleInformation(g_out_read, HANDLE_FLAG_INHERIT, 0);
 
+    memset(&capture, 0, sizeof(capture));
+    capture.hRead = g_out_read;
+    hOutputReader = CreateThread(NULL, 0, OutputReaderThread, &capture, 0, NULL);
+    if (!hOutputReader) {
+        Out("[!] CreateThread(output reader) failed\r\n");
+        return 1;
+    }
+
     if (!CreatePipe(&g_in_read, &g_in_write, &sa, 0)) {
         Out("[!] CreatePipe(stdin) failed\r\n");
         return 1;
@@ -406,30 +445,38 @@ int main(int argc, char **argv)
     GetExitCodeThread(hThread, &exit_code);
     t1 = GetTickCount64();
 
-    /* The payload is done, so anything left in the pipe is all there is. */
-    {
-        char chunk[8192];
-        Out("\r\n------------------------ [ PAYLOAD OUTPUT BEGIN ] ------------------------\r\n");
-        for (;;) {
-            DWORD avail = 0, got = 0;
-            if (!PeekNamedPipe(g_out_read, NULL, 0, NULL, &avail, NULL) || avail == 0)
-                break;
-            if (!ReadFile(g_out_read, chunk, sizeof(chunk), &got, NULL) || got == 0)
-                break;
-            if (g_console != INVALID_HANDLE_VALUE) {
-                DWORD w = 0;
-                WriteFile(g_console, chunk, got, &w, NULL);
-            }
-            if (g_log != INVALID_HANDLE_VALUE) {
-                DWORD w = 0;
-                WriteFile(g_log, chunk, got, &w, NULL);
-            }
-            total += got;
-        }
-        Out("\r\n------------------------- [ PAYLOAD OUTPUT END ] -------------------------\r\n");
-    }
-
+    /* Restore CRT fds and close the write ends so the reader thread sees EOF. */
     RestoreStreams();
+    if (g_pipe_fd[1] != -1) {
+        _close(g_pipe_fd[1]);
+        g_pipe_fd[1] = -1;
+    }
+    if (g_out_write) {
+        CloseHandle(g_out_write);
+        g_out_write = NULL;
+    }
+    WaitForSingleObject(hOutputReader, 5000);
+    CloseHandle(hOutputReader);
+    hOutputReader = NULL;
+
+    Out("\r\n------------------------ [ PAYLOAD OUTPUT BEGIN ] ------------------------\r\n");
+    if (capture.len > 0) {
+        DWORD w = 0;
+        if (g_console != INVALID_HANDLE_VALUE)
+            WriteFile(g_console, capture.data, (DWORD)capture.len, &w, NULL);
+        if (g_log != INVALID_HANDLE_VALUE)
+            WriteFile(g_log, capture.data, (DWORD)capture.len, &w, NULL);
+        total = (DWORD)capture.len;
+    }
+    Out("\r\n------------------------- [ PAYLOAD OUTPUT END ] -------------------------\r\n");
+    if (capture.data) {
+        free(capture.data);
+        capture.data = NULL;
+    }
+    if (g_out_read) {
+        CloseHandle(g_out_read);
+        g_out_read = NULL;
+    }
 
     OutFmt("[*] wait      : %s\r\n",
            wait_result == WAIT_TIMEOUT ? "TIMEOUT" : (wait_result == WAIT_OBJECT_0 ? "signaled" : "other"));

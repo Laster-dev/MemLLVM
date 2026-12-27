@@ -323,7 +323,7 @@ struct EphemeralSlot {
     uint32_t active_size;
     uint32_t last_rva;
 };
-static EphemeralSlot s_ring[4] = {};
+static EphemeralSlot s_ring[16] = {};
 static uint32_t s_ring_idx = 0;
 
 static LPVOID GetEphemeralResource(const IMAGE_RESOURCE_DATA_ENTRY* data) {
@@ -332,14 +332,14 @@ static LPVOID GetEphemeralResource(const IMAGE_RESOURCE_DATA_ENTRY* data) {
         return (uint8_t*)g_memllvm_resource_info.image_base + data->OffsetToData;
     }
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 16; ++i) {
         if (s_ring[i].buf && s_ring[i].last_rva == data->OffsetToData && s_ring[i].active_size == data->Size) {
             return s_ring[i].buf;
         }
     }
 
     uint32_t slot = s_ring_idx;
-    s_ring_idx = (s_ring_idx + 1) % 4;
+    s_ring_idx = (s_ring_idx + 1) % 16;
 
     if (s_ring[slot].buf && s_ring[slot].active_size > 0) {
         volatile uint8_t* vptr = (volatile uint8_t*)s_ring[slot].buf;
