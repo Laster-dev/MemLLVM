@@ -2,7 +2,7 @@
 <VSTemplate Version="3.0.0" xmlns="http://schemas.microsoft.com/developer/vstemplate/2005" Type="Project">
   <TemplateData>
     <Name>MemLLVM Flat Binary (Console C++20)</Name>
-    <Description>Creates a standalone, self-relocating Windows x64 flat machine code binary (.bin) with freestanding C++20 LTL runtime and console I/O.</Description>
+    <Description>Creates a C++20 console app. Win32 builds a standard x86 .exe with Visual Studio's MSVC toolset. The x64 configuration uses MemLLVM for .bin output.</Description>
     <TemplateID>MemLLVM.FlatBinary.Console.Cpp20</TemplateID>
     <ProjectType>VC</ProjectType>
     <LanguageTag>cpp</LanguageTag>

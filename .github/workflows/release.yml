@@ -7,104 +7,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # ------------------------------------------------------------------
-  # Job 1: build the mimikatz flat binary from source on the runner.
-  # Requires: the precommitted MemLLVM.dll plugin, the pinned
-  # plugin-compatible clang toolchain (release_artifacts/
-  # clang-plugin-toolchain.zip), ltl/ltl.lib and
-  # examples/mimikatz/lib/x64/*.lib.
-  # ------------------------------------------------------------------
-  build-mimikatz:
-    name: Build mimikatz Flat Binary
-    if: |
-      github.event_name == 'workflow_dispatch' ||
-      startsWith(github.ref, 'refs/tags/') ||
-      ((startsWith(github.ref, 'refs/heads/master') || startsWith(github.ref, 'refs/heads/main')) &&
-       (startsWith(github.event.head_commit.message, 'release') ||
-        startsWith(github.event.head_commit.message, 'Release')))
-    runs-on: windows-2022
-
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
-
-      - name: Unpack Pinned Plugin-Compatible LLVM Toolchain
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dest = "C:\LLVM-22-plugin"
-          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
-          Expand-Archive -Path "release_artifacts/clang-plugin-toolchain.zip" -DestinationPath $dest -Force
-          $cc = Join-Path $dest "bin\clang-cl.exe"
-          $lld = Join-Path $dest "bin\lld-link.exe"
-          if (-not (Test-Path $cc)) { throw "clang-cl.exe missing after unpack" }
-          if (-not (Test-Path $lld)) { throw "lld-link.exe missing after unpack" }
-          if (-not (Test-Path (Join-Path $dest "lib\clang\22\include\stdint.h"))) { throw "builtin headers missing after unpack" }
-          $v = & $cc --version | Select-Object -First 1
-          Write-Host "[+] Toolchain: $v"
-          if ($v -notlike "*22.1.8*") { throw "toolchain version mismatch: expected 22.1.8, got $v" }
-          Add-Content $env:GITHUB_PATH (Join-Path $dest "bin")
-
-      - name: Verify Plugin & Runtime Are Present
-        shell: pwsh
-        run: |
-          foreach ($item in @("release_artifacts/MemLLVM.dll", "ltl/ltl.lib",
-                              "examples/mimikatz/lib/x64/msasn1.min.lib",
-                              "examples/mimikatz/build/build_vs_release.bat")) {
-            if (-not (Test-Path $item)) { throw "Missing required input: $item" }
-            Write-Host "[+] $item"
-          }
-
-      - name: Stage Plugin DLL at bin/ (MEMLLVM_DIR expects it there)
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path "bin" -Force | Out-Null
-          Copy-Item "release_artifacts/MemLLVM.dll" "bin/MemLLVM.dll" -Force
-          Write-Host "[+] Staged bin/MemLLVM.dll ($((Get-Item 'bin/MemLLVM.dll').Length) bytes)"
-
-      - name: Build mimikatz (114 TUs through the MemLLVM pass)
-        shell: pwsh
-        run: |
-          $root = (Get-Location).Path
-          $proj = Join-Path $root "examples\mimikatz"
-          msbuild "examples\mimikatz\mimikatz\mimikatz.vcxproj" `
-            /p:Configuration=Release /p:Platform=x64 `
-            "/p:SolutionDir=$proj\" `
-            "/p:LLVMInstallDir=C:\LLVM-22-plugin" `
-            /p:MemLLVMPython=python `
-            /m /v:m /nologo
-          if ($LASTEXITCODE -ne 0) { throw "msbuild failed with $LASTEXITCODE" }
-
-      - name: Verify Flat Binary
-        shell: pwsh
-        run: |
-          $bin = "examples/mimikatz/x64/mimikatz_mllvm.bin"
-          if (-not (Test-Path $bin)) { throw "Flat binary was not produced: $bin" }
-          $size = (Get-Item $bin).Length
-          Write-Host "[+] mimikatz_mllvm.bin: $size bytes"
-          if ($size -lt 1MB) { throw "Flat binary suspiciously small ($size bytes)" }
-
-      - name: Stage mimikatz Flat Binary
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path "release_artifacts" -Force | Out-Null
-          Copy-Item "examples/mimikatz/x64/mimikatz_mllvm.bin" "release_artifacts/mimikatz_mllvm.bin" -Force
-
-      - name: Upload mimikatz Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: mimikatz_mllvm
-          path: release_artifacts/mimikatz_mllvm.bin
-          if-no-files-found: error
-
-  # ------------------------------------------------------------------
-  # Job 2: build all flat binary examples from source on the runner
+  # Build the listed examples on the runner
   # (Box2D, CHIP-8, DOOM, Dear ImGui, SQLite3, WinMine, Mock CLI).
   # ------------------------------------------------------------------
   build-examples:
@@ -120,6 +27,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
@@ -148,7 +57,7 @@ jobs:
           & examples/build_all.ps1
           if ($LASTEXITCODE -ne 0) { throw "build_all.ps1 failed with $LASTEXITCODE" }
 
-      - name: Verify Generated Flat Binaries
+      - name: Check example file presence and report sizes
         shell: pwsh
         run: |
           $expected = @(
@@ -163,7 +72,7 @@ jobs:
           foreach ($bin in $expected) {
             if (-not (Test-Path $bin)) { throw "Expected binary missing: $bin" }
             $len = (Get-Item $bin).Length
-            Write-Host ("[+] Verified {0}: {1} bytes" -f $bin, $len)
+            Write-Host ("[+] Found {0}: {1} bytes" -f $bin, $len)
           }
 
       - name: Stage Examples Flat Binaries
@@ -198,12 +107,13 @@ jobs:
           if-no-files-found: error
 
   # ------------------------------------------------------------------
-  # Job 3: verify precommitted artifacts, package clean SDK + tests +
-  # CSLoader source, and publish the GitHub release.
+  # Check required files, package the SDK and tests, then publish.
   # ------------------------------------------------------------------
   release:
+    permissions:
+      contents: write
     name: Build & Release Flat Binaries
-    needs: [build-mimikatz, build-examples]
+    needs: [build-examples]
     if: |
       github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
@@ -215,12 +125,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
-
-      - name: Download mimikatz Flat Binary
-        uses: actions/download-artifact@v4
         with:
-          name: mimikatz_mllvm
-          path: release_artifacts
+          persist-credentials: false
 
       - name: Download Examples Flat Binaries
         uses: actions/download-artifact@v4
@@ -228,13 +134,12 @@ jobs:
           name: examples_binaries
           path: release_artifacts
 
-      - name: Verify Release Artifacts
+      - name: Check required files and display checksum prefixes
         shell: pwsh
         run: |
           $artifacts = @(
             "release_artifacts/MemLLVM.dll",
             "release_artifacts/clang-plugin-toolchain.zip",
-            "release_artifacts/mimikatz_mllvm.bin",
             "release_artifacts/sqlite3.bin",
             "release_artifacts/winmine.bin",
             "release_artifacts/mock_cli.bin",
@@ -243,20 +148,18 @@ jobs:
             "release_artifacts/doom.bin",
             "release_artifacts/doom1.wad",
             "release_artifacts/imgui_demo.bin",
-            "Tools/SCLoader.exe",
-            "Tools/scloader_cli.exe",
             "Tools/memllvm_pack.exe",
             "Tools/memllvm-ld.exe"
           )
           Write-Host "=========================================================="
-          Write-Host "       MemLLVM Release Artifacts Verification Matrix       "
+          Write-Host "       MemLLVM Release File Inventory       "
           Write-Host "=========================================================="
           $allValid = $true
           foreach ($item in $artifacts) {
             if (Test-Path $item) {
               $size = (Get-Item $item).Length / 1024.0
               $hash = (Get-FileHash -Path $item -Algorithm SHA256).Hash.Substring(0, 16)
-              Write-Host ("[+] VALID : {0,-36} ({1,8:F2} KB) [SHA256: {2}...]" -f $item, $size, $hash)
+              Write-Host ("[+] FOUND : {0,-36} ({1,8:F2} KB) [SHA256: {2}...]" -f $item, $size, $hash)
             } else {
               Write-Host ("[-] MISSING: {0}" -f $item) -ForegroundColor Red
               $allValid = $false
@@ -266,7 +169,7 @@ jobs:
             throw "One or more required release artifacts are missing!"
           }
           Write-Host "=========================================================="
-          Write-Host "[+] All release artifacts verified successfully."
+          Write-Host "[+] All required files are present. Hashes have not been compared against a reference."
 
       - name: Package Clean SDK Distribution Archive
         shell: pwsh
@@ -311,13 +214,17 @@ jobs:
           # 5. Setup, Auto-Updater & Docs
           Copy-Item "readme.md" "$sdk/" -Force
           Copy-Item "readme_zh.md" "$sdk/" -Force
+          Copy-Item "COMPATIBILITY.md", "THIRD_PARTY_NOTICES.md" "$sdk/" -Force
+          New-Item -ItemType Directory -Path "$sdk/docs" -Force | Out-Null
+          Copy-Item "docs/artifact-inventory.tsv" "$sdk/docs/" -Force
+          Copy-Item "docs/architecture.md" "$sdk/docs/" -Force
           Copy-Item "setup_env.bat" "$sdk/" -Force
           Copy-Item "setup_env.ps1" "$sdk/" -Force
           Copy-Item "uninstall.bat" "$sdk/" -Force
           Copy-Item "update.bat" "$sdk/" -Force
           Copy-Item "update.ps1" "$sdk/" -Force
 
-          # 6. Compress clean SDK package (no SCLoader, no plugin src, no tests, no examples/imgui)
+          # 6. Compress clean SDK package (no plugin src, no tests, no examples/imgui)
           if (Test-Path "MemLLVM-SDK-windows-x64.zip") { Remove-Item -Force "MemLLVM-SDK-windows-x64.zip" }
           Compress-Archive -Path "$sdk/*" -DestinationPath "MemLLVM-SDK-windows-x64.zip" -Force
           Write-Host "[+] Created clean MemLLVM-SDK-windows-x64.zip ($([math]::Round((Get-Item 'MemLLVM-SDK-windows-x64.zip').Length / 1MB, 2)) MB)"
@@ -345,21 +252,6 @@ jobs:
           Remove-Item -Recurse -Force "temp_tests_pkg"
           Write-Host "[+] Created MemLLVM-Tests.zip ($([math]::Round((Get-Item 'MemLLVM-Tests.zip').Length / 1024.0, 2)) KB)"
 
-      - name: Package CSLoader Source Archive
-        shell: pwsh
-        run: |
-          $tempDir = "temp_csloader/CSLoader"
-          if (Test-Path "temp_csloader") { Remove-Item -Recurse -Force "temp_csloader" }
-          New-Item -ItemType Directory -Path $tempDir -Force
-          Copy-Item "CSLoader/*.cpp" $tempDir -Force
-          Copy-Item "CSLoader/*.h" $tempDir -Force
-          Copy-Item "CSLoader/*.asm" $tempDir -Force
-          Copy-Item "CSLoader/*.vcxproj" $tempDir -ErrorAction SilentlyContinue
-          Copy-Item "CSLoader/*.sln" $tempDir -ErrorAction SilentlyContinue
-          Compress-Archive -Path "temp_csloader/*" -DestinationPath "CSLoader-source.zip" -Force
-          Remove-Item -Recurse -Force "temp_csloader"
-          Write-Host "[+] Created CSLoader-source.zip ($([math]::Round((Get-Item 'CSLoader-source.zip').Length / 1024.0, 2)) KB)"
-
       - name: Generate Release Tag & Date
         id: release_info
         shell: pwsh
@@ -379,55 +271,19 @@ jobs:
           generate_release_notes: true
           make_latest: true
           body: |
-            ## MemLLVM Official Release (Full SDK & Binaries)
+            ## MemLLVM SDK
 
-            ### What's New / 更新内容
+            See the generated notes for changes in this release. The packaging job checks
+            required files and records a checksum for the SDK archive. It does not establish
+            build provenance, test pass rates or language compatibility.
 
-            - **Runnable `.exe` + compact `.bin` with automatic PE alignment selection.** `memllvm-ld.exe` now always links the pack payload with 16-byte alignment (`/ALIGN:16 /FILEALIGN:16`) while any kept executable (`/memllvm-keep-pe`, `/memllvm-no-pack`) is linked separately with the standard 4096/512 alignment the Windows loader requires. Users no longer need to tune `/ALIGN` or `/FILEALIGN`; passing `/ALIGN:16` no longer produces an unloadable exe.
-            - **Visual Studio builds emit both artifacts automatically.** `MemLLVM.targets` now routes both legacy plugin mode and ThinLTO mode through `memllvm-ld.exe` and keeps the runnable `.exe` alongside the `.bin`; the old post-link packing step remains only as a fallback for SDKs without `memllvm-ld.exe`.
-            - **Fixed ThinLTO index-link duplicate symbol failures** (e.g. `GetStdHandle` defined by both `ltl.lib` and `kernel32.lib` when projects link the default Windows import libraries): the throwaway index link now tolerates multiple definitions, so MemLLVM passes run and rewrite those imports to dynamic PEB resolution.
-            - **Second audit fixes**: atomic `session.seed` creation for shared ThinLTO caches, shared `.rsrc` payloads encrypted once, `/DEFAULTLIB:` system imports filtered, all example build scripts unified on `memllvm-ld.exe`, CI now runs the 27-test regression suite and verifies prebuilt binaries are newer than their sources, and `release_artifacts/MemLLVM.dll` was rebuilt from current sources. Note: `Tools/memllvm-ld.exe` requires the VC++ 2015-2022 Redistributable (`MSVCP140.dll` / `VCRUNTIME140*.dll`).
-            - **Hardening from the code audit**: `memllvm-ld` filters out Windows system import libraries (flat images have no IAT, so they only cause shim-symbol collisions), includes its own build timestamp in the ThinLTO cache key so SDK upgrades never reuse stale Pass output, writes the runnable PE before packing the `.bin`, and the MSBuild fallback without `memllvm-ld.exe` no longer passes unknown `/memllvm-out` to `lld-link`. `MemLLVMKeepPE` is now honored and defaults to true so Visual Studio projects get a runnable `.exe` plus a compact `.bin`.
-            - **Third audit fixes**: rebuilt `Tools/SCLoader.exe` and `Tools/memllvm_pack.exe` with the shared `.rsrc` payload fix; hardened ThinLTO shared-cache temp publishing and session seed locking; fixed `scloader_cli` pipe draining, atomic thread-safe local statics, ordinal forwarder resolution, and resource traversal limits; expanded prebuilt sync checks and restricted release triggers to default-branch release commits or version tags.
-            - **Examples and regression tests**: direct `lld-link` invocations in the example and test build scripts now use `/align:4096`, so every generated `.exe` can be launched directly on Windows.
-
-            ---
-
-            Compiled with **LLVM/Clang New Pass Manager** and **LTL Freestanding Runtime**.
-            All application targets are standalone, self-relocating flat machine code images (.bin) runnable directly in memory.
-
-            ### Release Assets:
-            - **`MemLLVM-SDK-windows-x64.zip`**: Minimal, clean core SDK distribution with embedded binary-aligned compiler toolchain:
-              - `setup_env.bat`: One-click environment setup (auto-binds `MEMLLVM_DIR`, sets `LLVMInstallDir` to embedded `toolchain/` for seamless Visual Studio integration, and installs VS Property Page & Project Templates)
-              - `update.bat`: SHA-256 verified self-updater
-              - `toolchain/`: Embedded hermetic Clang compiler (`clang-cl.exe` + builtin headers, LLVM 22.1.8 commit ca7933e4, 100% ABI compatible with `MemLLVM.dll` out of the box)
-              - `bin/`: `MemLLVM.dll` LLVM Pass Plugin
-              - `lib/`: `ltl.lib` and `ltl_format.lib` freestanding runtimes
-              - `include/`: LTL freestanding C/C++20 runtime headers
-              - `Tools/`: `memllvm-ld.exe` (MemLLVM 2.0 ThinLTO direct `.bin` linker) & `memllvm_pack.exe` native flat binary packer
-              - `vs/`: `MemLLVM.props`, `MemLLVM.targets`, `MemLLVM.xml` (Visual Studio Property Page UI), and VS Project Templates (Console C++20 & Win32 GUI)
-            - **`clang-plugin-toolchain.zip`**: Standalone download of the hermetic Clang compiler toolchain
-            - **`MemLLVM-Tests.zip`**: Representative modern C and C++ test suite containing source `.cpp` files, compiled `.bin` flat binaries, batch verification scripts, and test assets
-            - **`CSLoader-source.zip`**: CUI shellcode loader (CSLoader) **source code only** — not built by CI; build locally with Visual Studio
-            - **`Tools/SCLoader.exe`**: Modern CUI-based GUI Shellcode & Payload Loader
-            - **`Tools/scloader_cli.exe`**: Lightweight CLI Shellcode & Payload Runner
-            - **`box2d.bin`**: Erin Catto's Box2D 2D Rigid Body Physics Engine Flat Binary
-            - **`chip8.bin`**: Full CHIP-8 CPU / Sound Virtual Machine Flat Binary
-            - **`doom.bin`**: Classic DOOM Game Engine Flat Binary
-            - **`doom1.wad`**: DOOM Shareware Game Data IWAD
-            - **`imgui_demo.bin`**: Dear ImGui DirectX 11 Immediate-Mode GUI Flat Binary
-            - **`sqlite3.bin`**: Official SQLite3 Command Line Shell (CLI) interactive flat binary built from source on the release runner, runnable in memory with full interactive stdio/console and pipe support
-            - **`winmine.bin`**: Classic Win32 Minesweeper flat binary built from source on the release runner, fully demonstrating the native PE Resource (`.rsrc`) subsystem (menus, modal dialogs, icons, 16-color palette bitmaps, string tables, accelerators)
-            - **`mock_cli.bin`**: Interactive CLI Diagnostic Stub Flat Binary built from source on the release runner, testing full-duplex stdio pipe redirection and arguments
-            - **`mimikatz_mllvm.bin`**: mimikatz 2.2.0 built **from source on the release runner** through the MemLLVM pass (114 translation units), standalone flat image, interactive mode working under pipe-based loaders
+            本流程检查打包所需的文件并记录 SDK 压缩包校验值。发布成功不能证明二进制
+            与源码一致，也不代表回归测试全部通过或完整支持某个语言标准。
           files: |
             release_artifacts/clang-plugin-toolchain.zip
             MemLLVM-SDK-windows-x64.zip
             MemLLVM-SDK-windows-x64.zip.sha256
             MemLLVM-Tests.zip
-            CSLoader-source.zip
-            Tools/SCLoader.exe
-            Tools/scloader_cli.exe
             Tools/memllvm_pack.exe
             Tools/memllvm-ld.exe
             release_artifacts/box2d.bin
@@ -438,6 +294,5 @@ jobs:
             release_artifacts/sqlite3.bin
             release_artifacts/winmine.bin
             release_artifacts/mock_cli.bin
-            release_artifacts/mimikatz_mllvm.bin
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -62,7 +62,6 @@ CMakeUserPresets.json
 !Tools/*.c
 !Tools/*.h
 !Tools/*.bat
-!Tools/SCLoader.exe
 !Tools/scloader_cli.exe
 !Tools/memllvm_pack.exe
 !Tools/memllvm-ld.exe
@@ -109,27 +108,16 @@ $RECYCLE.BIN/
 toolchain/
 toolchain/*
 
-# ==========================================
-# mimikatz example & CSLoader exceptions
-# ==========================================
-# build scripts must be tracked even though build/ dirs are ignored
-!examples/mimikatz/build/
-examples/mimikatz/build/*
-!examples/mimikatz/build/*.bat
-!examples/mimikatz/build/*.py
-!examples/mimikatz/build/sim_scloader.c
-!examples/mimikatz/build/probe_loader.c
-# prebuilt import libraries required by the flat link (no system CRT)
-!examples/mimikatz/lib/
-!examples/mimikatz/lib/**
+# Local module caches and example window state
+*.pcm
+/imgui.ini
+
+# Keep the withdrawn example and its prebuilt artifact out of future commits.
+/examples/mimikatz/
+/release_artifacts/mimikatz_mllvm.bin
+
 # static freestanding runtime linked into every payload
 !ltl/ltl.lib
 !ltl/ltl_format.lib
 # inline asm source for CSLoader
 !CSLoader/CallShellcode.asm
-# per-project intermediate dirs (rebuilt from scratch on CI)
-examples/mimikatz/mimikatz/x64/
-examples/mimikatz/mimilib/x64/
-examples/mimikatz/mimilove/x64/
-examples/mimikatz/mimispool/x64/
-examples/mimikatz/Win32/

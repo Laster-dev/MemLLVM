@@ -1,7 +1,8 @@
 @echo off
 setlocal enabledelayedexpansion
 echo =======================================================================
-echo   MemLLVM Full Modern C++ Regression Test Suite (27 Tests)
+echo   MemLLVM C++ regression plan - 27 numbered cases
+echo   26 cases with runtime checks, 1 build-only case
 echo =======================================================================
 
 set "TESTS_DIR=%~dp0"
@@ -192,7 +193,7 @@ if %ERRORLEVEL% neq 0 ( echo [-] Flat binary execution failed! & exit /b 1 )
 echo [Test 12 Status: %ERRORLEVEL%]
 
 echo.
-echo [*] Compiling and running Test 13: std::cin console stream input...
+echo [*] Building Test 13: std::cin console stream input...
 "%CLANG_BIN%" %COMMON_FLAGS% -c %TESTS_DIR%test_cpp_cin.cpp /Fo:%TESTS_DIR%test_cpp_cin.obj
 if %ERRORLEVEL% neq 0 ( echo [-] Compilation failed! & exit /b 1 )
 "%LLD_BIN%" %LINK_FLAGS% %TESTS_DIR%test_cpp_cin.obj "%LTL_LIB%" -out:%TESTS_DIR%test_cpp_cin.exe
@@ -200,7 +201,7 @@ if %ERRORLEVEL% neq 0 ( echo [-] Link failed! & exit /b 1 )
 "%PACK_BIN%" %TESTS_DIR%test_cpp_cin.bin %TESTS_DIR%test_cpp_cin.exe
 if %ERRORLEVEL% neq 0 ( echo [-] Packing failed! & exit /b 1 )
 rem Interactive stdin test: skipped in automated non-interactive batch runner
-echo [Test 13 Status: %ERRORLEVEL%]
+echo Test 13: build only. Interactive execution SKIPPED.
 
 echo.
 echo [*] Compiling and running Test 14: std::regex and std::regex_search...
@@ -257,11 +258,12 @@ if %ERRORLEVEL% neq 0 ( echo [-] Compilation failed! & exit /b 1 )
 if %ERRORLEVEL% neq 0 ( echo [-] Link failed! & exit /b 1 )
 %TESTS_DIR%test_multi_tu.exe
 if %ERRORLEVEL% neq 0 ( echo [-] Execution of test_multi_tu.exe failed! & exit /b 1 )
+echo [Test 18 Run 1 Status: %ERRORLEVEL%]
 "%PACK_BIN%" %TESTS_DIR%test_multi_tu.bin %TESTS_DIR%test_multi_tu.exe
 "%RUN_BIN%" --direct %TESTS_DIR%test_multi_tu.bin 0
 if %ERRORLEVEL% neq 0 ( echo [-] Flat binary execution failed! & exit /b 1 )
 
-echo [Test 18 Status: %ERRORLEVEL%]
+echo [Test 18 Run 2 Status: %ERRORLEVEL%]
 
 echo.
 echo [*] Compiling and running Test 19: argc/argv reconstruction (main and wmain)...
@@ -272,6 +274,7 @@ if %ERRORLEVEL% neq 0 ( echo [-] Link failed! & exit /b 1 )
 "%PACK_BIN%" %TESTS_DIR%test_argv_ansi.bin %TESTS_DIR%test_argv_ansi.exe
 "%RUN_BIN%" --direct %TESTS_DIR%test_argv_ansi.bin 0
 if %ERRORLEVEL% neq 0 ( echo [-] Flat binary execution failed! & exit /b 1 )
+echo [Test 19 Run 1 Status: %ERRORLEVEL%]
 
 "%CLANG_BIN%" %COMMON_FLAGS% -c %TESTS_DIR%test_argv_wide.cpp /Fo:%TESTS_DIR%test_argv_wide.obj
 if %ERRORLEVEL% neq 0 ( echo [-] Compilation failed! & exit /b 1 )
@@ -281,7 +284,7 @@ if %ERRORLEVEL% neq 0 ( echo [-] Link failed! & exit /b 1 )
 "%RUN_BIN%" --direct %TESTS_DIR%test_argv_wide.bin 0
 if %ERRORLEVEL% neq 0 ( echo [-] Flat binary execution failed! & exit /b 1 )
 
-echo [Test 19 Status: %ERRORLEVEL%]
+echo [Test 19 Run 2 Status: %ERRORLEVEL%]
 
 echo.
 echo [*] Compiling and running Test 20: Full C++ Exception Handling and RAII Unwinding...
@@ -379,7 +382,8 @@ echo [Test 27 Status: %ERRORLEVEL%]
 
 echo.
 echo =======================================================================
-echo   ALL 27 MODERN C++ TESTS VERIFIED AND PASSED SUCCESSFULLY!
+echo Suite finished. Test 13 skipped interactive execution. Tests 18 and 19 ran twice each.
+echo Statuses are process exit codes. No aggregate pass rate is reported.
 echo =======================================================================
 del "%TESTS_DIR%*.obj" "%TESTS_DIR%*.exe" "%TESTS_DIR%*.bin" "%TESTS_DIR%*.lib" >nul 2>&1
 endlocal

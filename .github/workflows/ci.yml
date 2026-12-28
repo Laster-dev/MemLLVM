@@ -6,14 +6,37 @@ on:
   pull_request:
     branches: [ master, main ]
 
+permissions:
+  contents: read
+
 jobs:
+  repository-checks:
+    name: Repository policy and isolated Windows script tests
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check project boundaries, artifacts, documentation and test reporting
+        shell: pwsh
+        run: node --test "checks/*.test.mjs"
+      - name: Test settings, backups and templates with disposable fixtures
+        shell: pwsh
+        run: ./tests/safety/Run.ps1 -Both
+
   test-examples:
-    name: Build & Verify Examples Suite
+    name: Build examples and check for output files
+    if: github.event_name == 'push'
     runs-on: windows-2022
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
@@ -42,7 +65,7 @@ jobs:
           & examples/build_all.ps1
           if ($LASTEXITCODE -ne 0) { throw "build_all.ps1 failed with exit code $LASTEXITCODE" }
 
-      - name: Verify All Example Flat Binaries
+      - name: Check example file presence and report sizes
         shell: pwsh
         run: |
           $expected = @(
@@ -57,11 +80,11 @@ jobs:
           foreach ($bin in $expected) {
             if (-not (Test-Path $bin)) { throw "Required flat binary was not generated: $bin" }
             $len = (Get-Item $bin).Length
-            Write-Host ("[+] VALID : {0,-32} ({1,8:F2} KB)" -f $bin, ($len / 1024.0))
+            Write-Host ("[+] FOUND : {0,-32} ({1,8:F2} KB)" -f $bin, ($len / 1024.0))
           }
 
   check-prebuilt-sync:
-    name: Verify Prebuilt Binaries Match Sources
+    name: Compare prebuilt and source commit timestamps
     runs-on: ubuntu-latest
 
     steps:
@@ -69,8 +92,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Check prebuilt binaries are not older than their sources
+      - name: Compare last commit dates only (no provenance verification)
         shell: bash
         run: |
           set -e
@@ -85,25 +109,27 @@ jobs:
               exit 1
             fi
             if [ "$src_ts" -gt "$bin_ts" ]; then
-              echo "::error::$bin is older than its sources; rebuild it."
+              echo "::error::$bin has an earlier commit date than its sources."
               exit 1
             fi
-            echo "[+] $label prebuilt binary is in sync."
+            echo "[+] $label binary commit timestamp is at least as recent as the source timestamps."
           }
           check_sync "memllvm-ld.exe" "Tools/memllvm-ld.exe" Tools/memllvm-ld/memllvm_ld.cpp Tools/memllvm_pack.c Tools/memllvm_pack_lib.h MemLLVM
           check_sync "MemLLVM.dll" "release_artifacts/MemLLVM.dll" MemLLVM
           check_sync "memllvm_pack.exe" "Tools/memllvm_pack.exe" Tools/memllvm_pack.c Tools/memllvm_pack_lib.h
           check_sync "scloader_cli.exe" "Tools/scloader_cli.exe" Tools/scloader_cli.c
-          check_sync "SCLoader.exe" "Tools/SCLoader.exe" CSLoader
           check_sync "ltl.lib" "ltl/ltl.lib" ltl/src ltl/include
 
   test-regression:
-    name: Run Modern C/C++ Regression Suite (27 Tests)
+    name: Legacy C and C++ checks (includes compile-only cases)
+    if: github.event_name == 'push'
     runs-on: windows-2022
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Unpack Pinned Plugin-Compatible LLVM Toolchain
         shell: pwsh
@@ -135,56 +161,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "std.pcm rebuild failed with exit code $LASTEXITCODE" }
           Write-Host "[+] Rebuilt ltl/modules/std.pcm ($((Get-Item 'ltl/modules/std.pcm').Length) bytes)"
 
-      - name: Run 27-Test Regression Suite
+      - name: Run legacy checks
         shell: cmd
         run: tests/run_cpp_tests.bat
-
-  test-mimikatz:
-    name: Build mimikatz Flat Binary
-    runs-on: windows-2022
-
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
-
-      - name: Unpack Pinned Plugin-Compatible LLVM Toolchain
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dest = "C:\LLVM-22-plugin"
-          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
-          Expand-Archive -Path "release_artifacts/clang-plugin-toolchain.zip" -DestinationPath $dest -Force
-          $cc = Join-Path $dest "bin\clang-cl.exe"
-          if (-not (Test-Path $cc)) { throw "clang-cl.exe missing after unpack" }
-          Add-Content $env:GITHUB_PATH (Join-Path $dest "bin")
-
-      - name: Stage Plugin DLL at bin/
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path "bin" -Force | Out-Null
-          Copy-Item "release_artifacts/MemLLVM.dll" "bin/MemLLVM.dll" -Force
-
-      - name: Build mimikatz (114 Translation Units)
-        shell: pwsh
-        run: |
-          $root = (Get-Location).Path
-          $proj = Join-Path $root "examples\mimikatz"
-          msbuild "examples\mimikatz\mimikatz\mimikatz.vcxproj" `
-            /p:Configuration=Release /p:Platform=x64 `
-            "/p:SolutionDir=$proj\" `
-            "/p:LLVMInstallDir=C:\LLVM-22-plugin" `
-            /p:MemLLVMPython=python `
-            /m /v:m /nologo
-          if ($LASTEXITCODE -ne 0) { throw "msbuild failed with $LASTEXITCODE" }
-
-      - name: Verify mimikatz Flat Binary
-        shell: pwsh
-        run: |
-          $bin = "examples/mimikatz/x64/mimikatz_mllvm.bin"
-          if (-not (Test-Path $bin)) { throw "mimikatz_mllvm.bin was not produced" }
-          $size = (Get-Item $bin).Length
-          Write-Host "[+] mimikatz_mllvm.bin: $size bytes"
-          if ($size -lt 1MB) { throw "Flat binary suspiciously small ($size bytes)" }

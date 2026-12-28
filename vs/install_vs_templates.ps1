@@ -3,104 +3,128 @@
 # Packages and installs MemLLVM Console & Win32 GUI templates for VS 2022/2026
 # =======================================================================
 
+[CmdletBinding(SupportsShouldProcess)]
 param(
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$Help
 )
 
-$ErrorActionPreference = 'Stop'
-
-$scriptDir = $PSScriptRoot
-if ([string]::IsNullOrWhiteSpace($scriptDir)) {
-    $scriptDir = (Get-Item .).FullName
-}
-$templatesSrc = Join-Path $scriptDir "templates"
-$docCandidates = [System.Collections.Generic.List[string]]::new()
-$myDocs = [Environment]::GetFolderPath('MyDocuments')
-if (-not [string]::IsNullOrWhiteSpace($myDocs)) { $docCandidates.Add($myDocs) }
-if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
-    $profileDocs = Join-Path $env:USERPROFILE "Documents"
-    if ($docCandidates -notcontains $profileDocs) { $docCandidates.Add($profileDocs) }
+if ($Help) {
+    Write-Output 'Usage: install_vs_templates.bat [-Uninstall] [-WhatIf] [-Confirm] [-Help]'
+    Write-Output 'Existing templates are preserved. Removal requires an unchanged ZIP and its receipt from this location.'
+    return
 }
 
-$vsFolders = @("Visual Studio 2026", "Visual Studio 18", "Visual Studio 2022", "Visual Studio 17")
-$targetRoots = [System.Collections.Generic.List[string]]::new()
+function Get-TemplateReceipt {
+    param([string]$Source, [string]$Destination)
 
-foreach ($docsDir in $docCandidates) {
-    foreach ($name in $vsFolders) {
-        $vsBase = Join-Path $docsDir $name
-        if (Test-Path $vsBase) {
-            # Put zips directly under Visual C++\ (matching VS Export Template layout)
-            $root = Join-Path $vsBase "Templates\ProjectTemplates\Visual C++"
-            if ($targetRoots -notcontains $root) { $targetRoots.Add($root) }
-        }
+    # Bind the receipt to both locations and the contents without storing personal paths.
+    $hash = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash
+    $record = $Source.ToUpperInvariant() + '|' + $Destination.ToUpperInvariant() + '|' + $hash
+    $digest = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        [Convert]::ToBase64String($digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($record)))
+    } finally {
+        $digest.Dispose()
     }
 }
 
-# If no existing VS user directory was detected, default to VS 2022, VS 2026, and VS 18
-if ($targetRoots.Count -eq 0 -and $docCandidates.Count -gt 0) {
-    $defaultDocs = $docCandidates[0]
-    $targetRoots.Add((Join-Path $defaultDocs "Visual Studio 2022\Templates\ProjectTemplates\Visual C++"))
-    $targetRoots.Add((Join-Path $defaultDocs "Visual Studio 18\Templates\ProjectTemplates\Visual C++"))
-    $targetRoots.Add((Join-Path $defaultDocs "Visual Studio 2026\Templates\ProjectTemplates\Visual C++"))
+function Update-TemplateDirectory {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string]$Source, [string]$Destination, [switch]$Uninstall)
+
+    # Do not follow a redirected target or touch an older installation's subdirectory.
+    for ($dir = [IO.DirectoryInfo]::new($Destination); $null -ne $dir; $dir = $dir.Parent) {
+        if ($dir.Exists -and ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Write-Warning 'Skipping redirected template directory.'
+            return
+        }
+    }
+
+    foreach ($name in 'MemLLVMConsoleApp', 'MemLLVMWin32App') {
+        $zip = Join-Path $Destination "$name.zip"
+        $receipt = "$zip.memllvm-owner"
+        if ($Uninstall) {
+            if (-not (Test-Path -LiteralPath $zip)) { continue }
+            $archive = [IO.FileInfo]::new($zip)
+            $owner = [IO.FileInfo]::new($receipt)
+            $protected = [IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::ReadOnly
+            # A Base64 SHA-256 receipt is exactly 44 ASCII bytes.
+            if (-not $archive.Exists -or -not $owner.Exists -or
+                (($archive.Attributes -bor $owner.Attributes) -band $protected) -or
+                $owner.Length -ne 44 -or
+                [IO.File]::ReadAllText($receipt) -cne (Get-TemplateReceipt $Source $zip)) {
+                Write-Warning "Keeping unrecognized or modified template: $name"
+                continue
+            }
+            if (-not $PSCmdlet.ShouldProcess($zip, 'Remove template and receipt')) { continue }
+            [IO.File]::Delete($zip)
+            [IO.File]::Delete($receipt)
+            Write-Host "Removed template: $name"
+            continue
+        }
+
+        $srcDir = Join-Path $Source $name
+        if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) { continue }
+        if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath $receipt)) {
+            Write-Warning "Keeping existing template or receipt: $name"
+            continue
+        }
+        $files = @(Get-ChildItem -LiteralPath $srcDir)
+        if (-not $files.Count) { continue }
+        if (-not $PSCmdlet.ShouldProcess($zip, 'Install template and receipt')) { continue }
+        [void][IO.Directory]::CreateDirectory($Destination)
+        # No -Force. An interrupted install without a receipt must be left alone.
+        Compress-Archive -LiteralPath $files.FullName -DestinationPath $zip
+        $bytes = [Text.Encoding]::ASCII.GetBytes((Get-TemplateReceipt $Source $zip))
+        $stream = [IO.File]::Open($receipt, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try {
+            $stream.Write($bytes, 0, $bytes.Length)
+        } finally {
+            $stream.Dispose()
+        }
+        Write-Host "Installed template: $name"
+    }
 }
 
-$templateNames = @("MemLLVMConsoleApp", "MemLLVMWin32App")
+function Get-TemplateDocuments {
+    $myDocs = [Environment]::GetFolderPath('MyDocuments')
+    if (-not [string]::IsNullOrWhiteSpace($myDocs)) { $myDocs }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $profileDocs = Join-Path $env:USERPROFILE 'Documents'
+        if ($profileDocs -ne $myDocs) { $profileDocs }
+    }
+}
 
-function Clear-VsTemplateCache {
-    $vsRunning = Get-Process -Name "devenv" -ErrorAction SilentlyContinue
-    if (-not $vsRunning -and -not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        $vsLocalRoot = Join-Path $env:LOCALAPPDATA "Microsoft\VisualStudio"
-        if (Test-Path $vsLocalRoot) {
-            Get-ChildItem -Path $vsLocalRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-                Get-ChildItem -Path $_.FullName -Filter "ProjectTemplatesCache*" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-                    Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue
-                }
+function Invoke-TemplateUpdate {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Documents,
+        [switch]$Uninstall
+    )
+
+    if (-not $Uninstall -and -not (Test-Path -LiteralPath $Source -PathType Container)) {
+        throw 'Template source directory not found.'
+    }
+    $targetRoots = [System.Collections.Generic.List[string]]::new()
+    foreach ($docsDir in $Documents) {
+        foreach ($name in 'Visual Studio 2026', 'Visual Studio 18', 'Visual Studio 2022', 'Visual Studio 17') {
+            $vsBase = Join-Path $docsDir $name
+            if (Test-Path -LiteralPath $vsBase -PathType Container) {
+                $root = Join-Path $vsBase 'Templates\ProjectTemplates\Visual C++'
+                if ($targetRoots -notcontains $root) { $targetRoots.Add($root) }
             }
         }
-    } elseif ($vsRunning) {
-        Write-Host "[!] Visual Studio is currently running. Close/restart Visual Studio to refresh templates." -ForegroundColor Yellow
     }
-}
-
-if ($Uninstall) {
+    if ($targetRoots.Count -eq 0) {
+        Write-Warning 'No Visual Studio user directory found. No changes made.'
+    }
     foreach ($root in $targetRoots) {
-        foreach ($tpl in $templateNames) {
-            $zipPath = Join-Path $root "$tpl.zip"
-            if (Test-Path $zipPath) {
-                Remove-Item -Force $zipPath
-                Write-Host ("[+] Removed VS template: " + $zipPath) -ForegroundColor Yellow
-            }
-        }
-        $legacySubdir = Join-Path $root "MemLLVM"
-        if (Test-Path $legacySubdir) {
-            Remove-Item -Recurse -Force $legacySubdir
-            Write-Host ("[+] Removed legacy VS template folder: " + $legacySubdir) -ForegroundColor Yellow
-        }
-    }
-    Clear-VsTemplateCache
-    exit 0
-}
-
-if (-not (Test-Path $templatesSrc)) {
-    Write-Host ("[-] Template source directory not found: " + $templatesSrc) -ForegroundColor Red
-    exit 1
-}
-
-foreach ($root in $targetRoots) {
-    New-Item -ItemType Directory -Path $root -Force | Out-Null
-    $legacySubdir = Join-Path $root "MemLLVM"
-    if (Test-Path $legacySubdir) {
-        Remove-Item -Recurse -Force $legacySubdir -ErrorAction SilentlyContinue
-    }
-    foreach ($tpl in $templateNames) {
-        $srcDir = Join-Path $templatesSrc $tpl
-        if (Test-Path $srcDir) {
-            $zipOut = Join-Path $root "$tpl.zip"
-            if (Test-Path $zipOut) { Remove-Item -Force $zipOut }
-            Compress-Archive -Path "$srcDir\*" -DestinationPath $zipOut -Force
-            Write-Host ("[+] Installed VS template: " + $zipOut) -ForegroundColor Green
-        }
+        Update-TemplateDirectory -Source $Source -Destination $root -Uninstall:$Uninstall
     }
 }
 
-Clear-VsTemplateCache
+if ($MyInvocation.InvocationName -eq '.') { return }
+$ErrorActionPreference = 'Stop'
+Invoke-TemplateUpdate -Source (Join-Path $PSScriptRoot 'templates') -Documents @(Get-TemplateDocuments) -Uninstall:$Uninstall
